@@ -139,9 +139,10 @@ class AgentCrew:
 
             for raw_event, geo_data in to_update_geo:
                 try:
-                    # Refresh distance, and the date if the site gives an exact one (events
-                    # get rescheduled). Everything else is already correct in DB.
-                    dates = {
+                    # Refresh distance, and the date if the site gives an exact one (events get
+                    # rescheduled). A web search date is an LLM's reading of a snippet, which differs
+                    # from run to run, so the first one stays. Everything else is already correct in DB.
+                    dates = {} if raw_event.source == "web_search" else {
                         "start_datetime": parse_dt(raw_event.start_datetime),
                         "end_datetime": parse_dt(raw_event.end_datetime),
                     }

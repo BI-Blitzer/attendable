@@ -91,3 +91,19 @@ async def test_rescheduled_event_gets_its_new_date(run):
     _, rows = await run([_raw("1", start_datetime="2027-03-01T23:00:00Z")], {})
     assert rows["1"].start_datetime == datetime(2027, 3, 1, 23, 0, tzinfo=timezone.utc)
     assert rows["1"].title == "Event 1"
+
+
+async def test_web_search_date_is_not_replaced_by_a_later_reading(run):
+    """Its dates are an LLM's reading of a search snippet, which differs from run to run."""
+    first = _raw("1", source="web_search")
+    _, rows = await run([first], {"Event 1": GOOD})
+    _, rows = await run([_raw("1", source="web_search", start_datetime="2027-02-01T14:00:00Z")], {})
+    assert rows["1"].start_datetime == datetime(2027, 2, 10, 23, 0, tzinfo=timezone.utc)
+
+
+async def test_more_than_a_thousand_events_in_one_run(run):
+    events = [_raw(str(i)) for i in range(1100)]
+    answers = {e.title: GOOD for e in events}
+    with patch("event_agent.agents.crew.EventRepository.upsert_event", AsyncMock()):  # saving them all is slow
+        summary, _ = await run(events, answers)
+    assert summary["newly_classified"] == 1100
