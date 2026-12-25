@@ -8,7 +8,7 @@ from geopy.distance import geodesic
 from geopy.extra.rate_limiter import RateLimiter
 from geopy.geocoders import Nominatim
 
-from event_agent.config.settings import get_settings
+from event_agent.config.settings import Settings, get_settings
 from event_agent.scrapers.base import RawEvent
 
 logger = logging.getLogger(__name__)
@@ -17,24 +17,20 @@ _geolocator = Nominatim(user_agent="event-agent/1.0", timeout=10)
 
 # Nominatim ToS: max 1 request/second. RateLimiter enforces the delay between
 # actual network calls; lru_cache ensures cached results skip the limiter entirely.
+# Errors are raised, not swallowed, so an outage is never cached as "place not found".
 _rate_limited_geocode = RateLimiter(
     _geolocator.geocode,
     min_delay_seconds=1.1,
     error_wait_seconds=5.0,
     max_retries=2,
-    swallow_exceptions=True,
+    swallow_exceptions=False,
 )
 
 
 @lru_cache(maxsize=512)
 def _geocode(location_text: str) -> tuple[float, float] | None:
-    try:
-        loc = _rate_limited_geocode(location_text)
-        if loc:
-            return loc.latitude, loc.longitude
-    except Exception as exc:
-        logger.debug("Geocode failed for %r: %s", location_text, exc)
-    return None
+    loc = _rate_limited_geocode(location_text)
+    return (loc.latitude, loc.longitude) if loc else None
 
 
 @lru_cache(maxsize=4)
@@ -42,15 +38,23 @@ def _zip_centroid(zip_code: str) -> tuple[float, float] | None:
     return _geocode(f"{zip_code}, USA")
 
 
+def center_point(settings: Settings) -> tuple[float, float] | None:
+    """The user's location: explicit lat/lon if set, else the middle of their ZIP code."""
+    if settings.center_lat is not None and settings.center_lon is not None:
+        return settings.center_lat, settings.center_lon
+    try:
+        return _zip_centroid(settings.center_zip)
+    except Exception as exc:
+        logger.warning("Geocoder error for ZIP %s: %s", settings.center_zip, exc)
+        return None
+
+
 class LocationAgent:
     def __init__(self):
         settings = get_settings()
         self._center_zip = settings.center_zip
         self._radius_miles = settings.radius_miles
-        if settings.center_lat is not None and settings.center_lon is not None:
-            self._center: tuple[float, float] | None = (settings.center_lat, settings.center_lon)
-        else:
-            self._center = _zip_centroid(self._center_zip)
+        self._center = center_point(settings)
 
     def process(self, raw_event: RawEvent) -> dict | None:
         """
@@ -63,7 +67,14 @@ class LocationAgent:
         if not raw_event.location_text or raw_event.location_text.lower() == "online":
             return {"latitude": None, "longitude": None, "distance_miles": None}
 
-        coords = _geocode(raw_event.location_text)
+        try:
+            coords = _geocode(raw_event.location_text)
+            if coords is None and raw_event.city and raw_event.state:
+                # Venue names are often unknown to the geocoder; the city is close enough
+                coords = _geocode(f"{raw_event.city}, {raw_event.state}")
+        except Exception as exc:
+            logger.warning("Geocoder error for %r: %s", raw_event.location_text, exc)
+            coords = None
         if coords is None:
             logger.debug("Could not geocode %r — keeping event", raw_event.location_text)
             return {"latitude": None, "longitude": None, "distance_miles": None}
