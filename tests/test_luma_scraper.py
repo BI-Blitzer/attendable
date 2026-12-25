@@ -1,7 +1,10 @@
 """Unit tests for the Luma scraper (api2.luma.com direct API)."""
+import re
+
 import pytest
 from pytest_httpx import HTTPXMock
 
+from event_agent.config.settings import get_settings
 from event_agent.scrapers.luma import LumaScraper, LUMA_WEB_BASE
 
 
@@ -83,7 +86,8 @@ PAGINATED_EVENTS_PAGE2 = {
 def patch_settings(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://user:pass@localhost/test")
-    from event_agent.config.settings import get_settings
+    monkeypatch.setenv("CENTER_LAT", "40.7128")
+    monkeypatch.setenv("CENTER_LON", "-74.0060")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -167,3 +171,107 @@ async def test_dedup_across_places(httpx_mock: HTTPXMock):
     events = await scraper.fetch(["technology"])
 
     assert len(events) == 1
+
+
+# ---------------------------------------------------------------------------
+# Request details: what is asked for, and where
+# ---------------------------------------------------------------------------
+
+def _place(api_id, lat, lon):
+    return {"place": {"api_id": api_id, "slug": api_id, "coordinate": {"latitude": lat, "longitude": lon}}}
+
+
+CHICAGO = _place("discplace-chi", 41.8781, -87.6298)
+NYC = _place("discplace-nyc", 40.7128, -74.0060)
+EMPTY = {"entries": [], "has_more": False}
+
+
+def _event_requests(httpx_mock):
+    return [r for r in httpx_mock.get_requests() if r.url.path.endswith("get-paginated-events")]
+
+
+async def test_uses_configured_location_not_new_york(httpx_mock: HTTPXMock, monkeypatch):
+    monkeypatch.setenv("CENTER_LAT", "41.88")
+    monkeypatch.setenv("CENTER_LON", "-87.63")
+    get_settings.cache_clear()
+    httpx_mock.add_response(json={"places": [NYC, CHICAGO]})
+    httpx_mock.add_response(json=EMPTY)
+
+    await LumaScraper().fetch([])
+
+    [request] = _event_requests(httpx_mock)
+    assert request.url.params["latitude"] == "41.8781"
+    assert request.url.params["longitude"] == "-87.6298"
+
+
+async def test_asks_for_the_tech_category_in_the_form_luma_honours(httpx_mock: HTTPXMock):
+    """Checked 2026-12-25: Luma ignores category_api_id, and ignores slug when a place id is sent."""
+    httpx_mock.add_response(json={"places": [NYC]})
+    httpx_mock.add_response(json=EMPTY)
+
+    await LumaScraper().fetch([])
+
+    params = _event_requests(httpx_mock)[0].url.params
+    assert params["slug"] == "tech"
+    assert "discover_place_api_id" not in params
+
+
+async def test_searches_around_the_user_when_no_luma_city_is_near(httpx_mock: HTTPXMock, monkeypatch):
+    monkeypatch.setenv("CENTER_LAT", "46.87")
+    monkeypatch.setenv("CENTER_LON", "-113.99")
+    get_settings.cache_clear()
+    httpx_mock.add_response(json={"places": [NYC, CHICAGO]})
+    httpx_mock.add_response(json=EMPTY)
+
+    await LumaScraper().fetch([])
+
+    params = _event_requests(httpx_mock)[0].url.params
+    assert (params["latitude"], params["longitude"]) == ("46.87", "-113.99")
+
+
+async def test_place_list_failure_still_searches_around_the_user(httpx_mock: HTTPXMock):
+    httpx_mock.add_response(url=re.compile(".*bootstrap-page.*"), status_code=500, is_reusable=True)
+    httpx_mock.add_response(url=re.compile(".*get-paginated-events.*"), json={**PAGINATED_EVENTS_PAGE1, "has_more": False})
+
+    events = await LumaScraper().fetch([])
+    assert len(events) == 2
+
+
+async def test_unknown_user_location_returns_nothing(httpx_mock: HTTPXMock, monkeypatch):
+    monkeypatch.setattr("event_agent.scrapers.luma.center_point", lambda settings: None)
+    assert await LumaScraper().fetch([]) == []
+
+
+async def test_repeated_cursor_does_not_loop_forever(httpx_mock: HTTPXMock):
+    httpx_mock.add_response(json={"places": [NYC]})
+    for _ in range(2):
+        httpx_mock.add_response(json=PAGINATED_EVENTS_PAGE1)  # has_more with the same cursor twice
+
+    events = await LumaScraper().fetch([])
+    assert len(events) == 2
+
+
+async def test_failed_page_keeps_earlier_pages(httpx_mock: HTTPXMock):
+    httpx_mock.add_response(json={"places": [NYC]})
+    httpx_mock.add_response(json=PAGINATED_EVENTS_PAGE1)
+    for _ in range(3):  # tenacity makes three attempts
+        httpx_mock.add_response(status_code=503)
+
+    events = await LumaScraper().fetch([])
+    assert [e.source_id for e in events] == ["evt-001", "evt-002"]
+
+
+async def test_hidden_address_uses_city_not_host_note(httpx_mock: HTTPXMock):
+    """Guests-only events have no full_address; the description is a free-text note from the host."""
+    hidden = {"event": {
+        "api_id": "evt-9", "name": "Founders Dinner", "url": "abc", "location_type": "offline",
+        "geo_address_info": {"mode": "obfuscated", "city_state": "Jersey City, New Jersey",
+                             "city": "Jersey City", "region_short": "NJ",
+                             "description": "Ring the bell twice, then take the stairs"},
+    }}
+    httpx_mock.add_response(json={"places": [NYC]})
+    httpx_mock.add_response(json={"entries": [hidden], "has_more": False})
+
+    [event] = await LumaScraper().fetch([])
+    assert event.location_text == "Jersey City, New Jersey"
+    assert (event.city, event.state) == ("Jersey City", "NJ")
