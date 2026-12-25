@@ -10,21 +10,20 @@ First-time setup: uv run playwright install chromium
 from __future__ import annotations
 
 import asyncio
-import json as _json
 import logging
 import re
 
 import httpx
-from bs4 import BeautifulSoup
 
 from event_agent.config.settings import get_settings
 from event_agent.scrapers.base import BaseScraper, RawEvent
+from event_agent.scrapers.jsonld import event_fields, find_event
 
 logger = logging.getLogger(__name__)
 
 
 def _zip_to_location_slug(zip_code: str) -> str:
-    """Map a US ZIP prefix to an Eventbrite city/state location slug."""
+    """Map a US ZIP prefix to an Eventbrite location slug (a state, or New York City)."""
     if not zip_code or not zip_code[:3].isdigit():
         return "united-states--us"
     p = int(zip_code[:3])
@@ -32,24 +31,28 @@ def _zip_to_location_slug(zip_code: str) -> str:
     if   p <=  9:  return "ma--massachusetts"
     elif p <= 27:  return "ma--massachusetts"
     elif p <= 29:  return "ri--rhode-island"
+    elif p <= 38:  return "nh--new-hampshire"
     elif p <= 49:  return "me--maine"
     elif p <= 59:  return "vt--vermont"
     elif p <= 69:  return "ct--connecticut"
     elif p <= 89:  return "nj--new-jersey"      # 070-089
-    elif p <= 119: return "ny--new-york"
-    elif p <= 149: return "ny--new-york"
+    elif p <= 119: return "ny--new-york"               # Eventbrite reads this as New York City
+    elif p <= 149: return "united-states--new-york"    # the whole state
     elif p <= 196: return "pa--pennsylvania"
     elif p <= 199: return "de--delaware"
+    elif p == 201: return "va--virginia"
     elif p <= 205: return "dc--district-of-columbia"
     elif p <= 219: return "md--maryland"
     elif p <= 246: return "va--virginia"
     elif p <= 268: return "wv--west-virginia"
-    elif p <= 299: return "nc--north-carolina"
+    elif p <= 289: return "nc--north-carolina"
+    elif p <= 299: return "sc--south-carolina"
     elif p <= 319: return "ga--georgia"
     elif p <= 349: return "fl--florida"
     elif p <= 369: return "al--alabama"
     elif p <= 385: return "tn--tennessee"
-    elif p <= 399: return "ms--mississippi"
+    elif p <= 397: return "ms--mississippi"
+    elif p <= 399: return "ga--georgia"
     elif p <= 427: return "ky--kentucky"
     elif p <= 459: return "oh--ohio"
     elif p <= 479: return "in--indiana"
@@ -57,7 +60,8 @@ def _zip_to_location_slug(zip_code: str) -> str:
     elif p <= 528: return "ia--iowa"
     elif p <= 549: return "wi--wisconsin"
     elif p <= 567: return "mn--minnesota"
-    elif p <= 588: return "sd--south-dakota"
+    elif p <= 577: return "sd--south-dakota"
+    elif p <= 588: return "nd--north-dakota"
     elif p <= 599: return "mt--montana"
     elif p <= 629: return "il--illinois"
     elif p <= 658: return "mo--missouri"
@@ -75,6 +79,7 @@ def _zip_to_location_slug(zip_code: str) -> str:
     elif p <= 884: return "nm--new-mexico"
     elif p <= 898: return "nv--nevada"
     elif p <= 961: return "ca--california"
+    elif p <= 968: return "hi--hawaii"
     elif p <= 979: return "or--oregon"
     elif p <= 994: return "wa--washington"
     else:          return "ak--alaska"
@@ -230,8 +235,10 @@ class EventbriteScraper(BaseScraper):
                 )
 
                 for keyword in keywords:
-                    evts = await self._fetch_keyword(page, keyword, seen_ids)
-                    results.extend(evts)
+                    try:
+                        results.extend(await self._fetch_keyword(page, keyword, seen_ids))
+                    except Exception as exc:
+                        logger.warning("Eventbrite: skipping %r: %s", keyword, exc)
 
                 await browser.close()
         except Exception as exc:
@@ -278,8 +285,6 @@ class EventbriteScraper(BaseScraper):
         Fetch individual Eventbrite event pages to extract rich JSON-LD data.
         Falls back to a slug-derived RawEvent if the page is blocked or has no JSON-LD.
         """
-        _EVENT_TYPES = {"Event", "MusicEvent", "SocialEvent", "BusinessEvent", "EducationEvent"}
-
         # Deduplicate URLs first
         seen_urls: set[str] = set()
         unique_hrefs: list[str] = []
@@ -303,7 +308,7 @@ class EventbriteScraper(BaseScraper):
 
             slug = clean_url.rsplit("/", 1)[-1]
             slug = re.sub(r"-\d{6,}$", "", slug)
-            slug = re.sub(r"-tickets$", "", slug)
+            slug = re.sub(r"-(tickets|registration)$", "", slug)
             fallback_title = slug.replace("-", " ").title()
             if not fallback_title or len(fallback_title) < 4:
                 return None
@@ -318,7 +323,7 @@ class EventbriteScraper(BaseScraper):
                     start_datetime=None,
                     end_datetime=None,
                     location_text=None,
-                    is_virtual=False,
+                    is_virtual=None,  # unknown
                     url=clean_url,
                     city=None,
                     state=None,
@@ -350,47 +355,13 @@ class EventbriteScraper(BaseScraper):
                     logger.debug("Eventbrite enrich: fetch failed for %s: %s", clean_url, exc)
                     return _fallback()
 
-            soup = BeautifulSoup(html, "html.parser")
-            for script in soup.find_all("script", type="application/ld+json"):
-                try:
-                    data = _json.loads(script.string or "")
-                except Exception:
-                    continue
-                if not isinstance(data, dict) or data.get("@type") not in _EVENT_TYPES:
-                    continue
-                name = data.get("name", "")
-                if not name or len(name) < 4:
-                    continue
-
-                start_date = data.get("startDate")
-                end_date = data.get("endDate")
-                description = data.get("description")
-                loc = data.get("location") or {}
-                addr = loc.get("address") or {}
-                city = addr.get("addressLocality")
-                state = addr.get("addressRegion")
-                location_parts = [v for v in [loc.get("name"), city, state] if v]
-                location_text = ", ".join(location_parts) if location_parts else None
-
-                seen_ids.add(eid)
-                logger.debug("Eventbrite enrich: got rich data for %r", name)
-                return RawEvent(
-                    source=self.source_name,
-                    source_id=eid,
-                    title=name,
-                    description=description,
-                    start_datetime=start_date,
-                    end_datetime=end_date,
-                    location_text=location_text,
-                    is_virtual=False,
-                    url=clean_url,
-                    city=city,
-                    state=state,
-                    raw_data=data,
-                )
-
-            # No suitable JSON-LD found
-            return _fallback()
+            data = find_event(html)
+            if data is None:
+                return _fallback()
+            seen_ids.add(eid)
+            return RawEvent(
+                source=self.source_name, source_id=eid, url=clean_url, raw_data=data, **event_fields(data)
+            )
 
         results = await asyncio.gather(*[_fetch_one(h) for h in unique_hrefs])
         events = [r for r in results if r is not None]

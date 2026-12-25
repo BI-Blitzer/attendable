@@ -1,6 +1,7 @@
 """Unit tests for the Eventbrite Playwright scraper."""
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -280,3 +281,79 @@ async def test_fetch_handles_browser_failure():
         events = await scraper.fetch(["technology"])
 
     assert events == []
+
+
+# ---------------------------------------------------------------------------
+# Tests: event pages (made-up JSON-LD)
+# ---------------------------------------------------------------------------
+
+def _ld_page(**fields) -> str:
+    data = {"@type": "BusinessEvent", "name": "Data Night", "startDate": "2027-02-10T18:00:00-05:00", **fields}
+    return f'<script type="application/ld+json">{json.dumps(data)}</script>'
+
+
+async def _enrich_one(httpx_mock, **fields):
+    httpx_mock.add_response(text=_ld_page(**fields))
+    [event] = await EventbriteScraper()._enrich_hrefs([SAMPLE_HREFS[0]], set())
+    return event
+
+
+@pytest.mark.asyncio
+async def test_online_event_is_marked_virtual(httpx_mock):
+    event = await _enrich_one(
+        httpx_mock,
+        eventAttendanceMode="https://schema.org/OnlineEventAttendanceMode",
+        location={"@type": "VirtualLocation", "url": "https://example.com"},
+    )
+    assert event.is_virtual is True
+
+
+@pytest.mark.asyncio
+async def test_event_page_with_list_location_keeps_its_date(httpx_mock):
+    event = await _enrich_one(httpx_mock, location=[{
+        "@type": "Place", "name": "Town Hall",
+        "address": {"addressLocality": "Newark", "addressRegion": "NJ"},
+    }])
+    assert event.start_datetime == "2027-02-10T18:00:00-05:00"
+    assert event.city == "Newark"
+
+
+@pytest.mark.asyncio
+async def test_blocked_event_page_does_not_claim_in_person(httpx_mock):
+    httpx_mock.add_response(status_code=405)
+    href = "https://www.eventbrite.com/e/city-tech-job-fair-registration-2006355200414"
+    [event] = await EventbriteScraper()._enrich_hrefs([href], set())
+    assert event.is_virtual is None
+    assert event.title == "City Tech Job Fair"
+
+
+@pytest.mark.asyncio
+async def test_failure_on_one_keyword_keeps_the_others(httpx_mock):
+    httpx_mock.add_response(text=_ld_page())
+    mock_cm = _make_playwright_mock([])
+    page = mock_cm.__aenter__.return_value.chromium.launch.return_value.new_context.return_value.new_page.return_value
+    page.evaluate = AsyncMock(side_effect=[
+        RuntimeError("Execution context was destroyed"),
+        "Events | Eventbrite", [SAMPLE_HREFS[0]],
+    ])
+    with _playwright_patches(mock_cm):
+        events = await EventbriteScraper().fetch(["first", "second"])
+    assert [e.title for e in events] == ["Data Night"]
+
+
+@pytest.mark.parametrize("zip_code, slug", [
+    ("03101", "nh--new-hampshire"),
+    ("04101", "me--maine"),
+    ("29401", "sc--south-carolina"),
+    ("28202", "nc--north-carolina"),
+    ("58102", "nd--north-dakota"),
+    ("57104", "sd--south-dakota"),
+    ("96813", "hi--hawaii"),
+    ("20101", "va--virginia"),
+    ("39901", "ga--georgia"),
+    ("10001", "ny--new-york"),
+    ("14201", "united-states--new-york"),   # "ny--new-york" is New York City only
+    ("bad", "united-states--us"),
+])
+def test_zip_to_state(zip_code, slug):
+    assert _zip_to_location_slug(zip_code) == slug
