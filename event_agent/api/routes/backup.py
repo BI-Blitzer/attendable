@@ -64,8 +64,7 @@ async def restore_backup(file: UploadFile):
         Path(fname).write_bytes(content)
         restored.append(fname)
 
-    # Invalidate settings cache if .env was restored
-    if ".env" in restored:
-        get_settings.cache_clear()
+    # Settings come from .env and config.json, so re-read them
+    get_settings.cache_clear()
 
     return {"ok": True, "restored": sorted(restored)}

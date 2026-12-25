@@ -2,41 +2,22 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from event_agent.config.settings import get_settings
+from event_agent.config.settings import CONFIG_FILE, PATCHABLE as _PATCHABLE, get_settings, load_overrides
 
 router = APIRouter(prefix="/config", tags=["config"])
 
-_CONFIG_FILE = Path("config.json")
-
-_PATCHABLE = (
-    "center_zip", "radius_miles", "center_lat", "center_lon",
-    "enabled_sources", "search_keywords", "vendor_virtual_keywords",
-    "user_keywords", "user_interests_raw", "user_interest_tags",
-    "llm_model", "llm_api_base",
-    "schedule_enabled", "schedule_hour", "schedule_minute",
-    "cleanup_schedule_enabled", "cleanup_day_of_week",
-    "cleanup_schedule_hour", "cleanup_days_past",
-    "searxng_url",
-    "wizard_completed",
-)
-
 
 def _load_overrides() -> dict:
-    if _CONFIG_FILE.exists():
-        try:
-            return json.loads(_CONFIG_FILE.read_text())
-        except Exception:
-            return {}
-    return {}
+    return load_overrides()
 
 
 def _save_overrides(overrides: dict) -> None:
-    _CONFIG_FILE.write_text(json.dumps(overrides, indent=2))
+    CONFIG_FILE.write_text(json.dumps(overrides, indent=2))
+    get_settings.cache_clear()  # the next pipeline run must see the change
 
 
 def _merged() -> dict:
@@ -163,7 +144,8 @@ async def patch_config(patch: ConfigPatch, request: Request):
 
     for field in _PATCHABLE:
         value = getattr(patch, field, None)
-        if value is not None:
+        cleared = field in ("center_lat", "center_lon") and field in patch.model_fields_set
+        if value is not None or cleared:
             overrides[field] = value
             if field in _PIPELINE_FIELDS:
                 schedule_changed = True

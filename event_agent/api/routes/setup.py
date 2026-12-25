@@ -126,9 +126,12 @@ async def post_setup(payload: SetupPayload):
     if bad_cfg:
         raise HTTPException(400, f"Disallowed config key(s): {bad_cfg}")
 
-    if payload.config_vars:
+    # LLM_MODEL etc. exist in both files; keep them equal so an old config.json value cannot win
+    config_vars = {k.lower(): v for k, v in payload.env_vars.items() if k.lower() in _PATCHABLE}
+    config_vars.update(payload.config_vars)
+    if config_vars:
         overrides = _load_overrides()
-        overrides.update(payload.config_vars)
+        overrides.update(config_vars)
         _save_overrides(overrides)
 
     return {"ok": True}

@@ -1,6 +1,28 @@
-"""Application settings loaded from environment / .env file."""
+"""Application settings: environment / .env file, overridden by config.json (written by the UI)."""
+import json
+import logging
 from functools import lru_cache
+from pathlib import Path
+
+from pydantic import ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+
+CONFIG_FILE = Path("config.json")
+
+# Settings the UI may change; anything else in config.json is ignored.
+PATCHABLE = (
+    "center_zip", "radius_miles", "center_lat", "center_lon",
+    "enabled_sources", "search_keywords", "vendor_virtual_keywords",
+    "user_keywords", "user_interests_raw", "user_interest_tags",
+    "llm_model", "llm_api_base",
+    "schedule_enabled", "schedule_hour", "schedule_minute",
+    "cleanup_schedule_enabled", "cleanup_day_of_week",
+    "cleanup_schedule_hour", "cleanup_days_past",
+    "searxng_url",
+    "wizard_completed",
+)
 
 
 class Settings(BaseSettings):
@@ -108,6 +130,21 @@ class Settings(BaseSettings):
     ]
 
 
+def load_overrides() -> dict:
+    """Read config.json; an unreadable file counts as empty."""
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    overrides = {k: v for k, v in load_overrides().items() if k in PATCHABLE}
+    try:
+        return Settings(**overrides)
+    except ValidationError as exc:
+        bad = {str(err["loc"][0]) for err in exc.errors()}
+        logger.warning("Ignoring invalid config.json values: %s", ", ".join(sorted(bad)))
+        return Settings(**{k: v for k, v in overrides.items() if k not in bad})
