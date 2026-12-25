@@ -119,6 +119,19 @@ def _clock_time(text, zone_name) -> str | None:
     return _text(local if local.time() == MIDNIGHT else utc.astimezone(_zone(zone_name)))
 
 
+def _with_times(raw_data, row) -> str:
+    """raw_data with the row's current times where _exact looks first, for the next upgrade."""
+    try:
+        raw = json.loads(raw_data or "{}")
+    except ValueError:
+        raw = None
+    times = {"startDate": row.start_datetime, "endDate": row.end_datetime}
+    return json.dumps({
+        **(raw if isinstance(raw, dict) else {}),
+        **{key: f"{text}+00:00" for key, text in times.items() if text},
+    })
+
+
 def _events_table():
     # Plain strings, so SQLAlchemy does not interpret the dates
     names = ("id", "title", "timezone", "raw_data", *COLUMNS, *(f"{c}_old" for c in COLUMNS))
@@ -154,10 +167,11 @@ def downgrade() -> None:
         for row in con.execute(sa.select(events)).all():
             old = {"start_datetime": row.start_datetime_old, "end_datetime": row.end_datetime_old}
             converted, _ = _converted(*old.values(), row.timezone, row.raw_data)
-            con.execute(sa.update(events).where(events.c.id == row.id).values({
-                # A time that changed after the upgrade must not go back to the old one
-                c: old[c] if converted[c] == getattr(row, c) else _clock_time(getattr(row, c), row.timezone)
-                for c in COLUMNS
-            }))
+            # A time that changed after the upgrade must not go back to the old one
+            changed = [c for c in COLUMNS if converted[c] != getattr(row, c)]
+            values = {**old, **{c: _clock_time(getattr(row, c), row.timezone) for c in changed}}
+            if changed:  # raw_data still has the first date, which the next upgrade would use
+                values["raw_data"] = _with_times(row.raw_data, row)
+            con.execute(sa.update(events).where(events.c.id == row.id).values(values))
     for column in COLUMNS:
         op.drop_column("events", f"{column}_old")

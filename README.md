@@ -231,7 +231,8 @@ Run `uv run alembic downgrade 0002` before you switch the code to a version befo
 
 **How do I back up my events?**
 Open Settings (⚙) → **Schedule** tab → **Backup** button → downloads a ZIP of your database
-and config.
+and config. Restoring one first checks that its database works, and keeps your previous database in
+`backups/`.
 
 ---
 

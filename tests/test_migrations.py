@@ -125,6 +125,31 @@ def test_downgrade_restores_the_old_times_and_upgrade_can_run_again(alembic):
     assert _times(db) == changed
 
 
+def test_rescheduled_event_keeps_its_new_date_after_a_downgrade_and_upgrade(alembic):
+    """raw_data still holds the first date; a later run stores only the new one."""
+    raw = {"startDate": "2027-02-10T18:00:00-05:00", "endDate": "2027-02-10T20:00:00-05:00"}
+    luma = {"event": {"start_at": "2027-02-10T23:00:00.000Z"}}
+    db = alembic("upgrade", "0002")
+    _insert(db, "a1", "2027-02-10 18:00:00.000000", "2027-02-10 20:00:00.000000", None, raw)
+    _insert(db, "a2", "2027-02-10 23:00:00.000000", "2027-02-11 01:00:00.000000", None, luma)
+    _insert(db, "a3", "2027-02-10 18:00:00.000000", None, "America/Los_Angeles", raw)
+    alembic("upgrade", "head")
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE events SET start_datetime = '2027-02-09 23:00:00.000000'")
+        # midnight in the event's zone, which is a real time here and not a date without a time
+        con.execute("UPDATE events SET start_datetime = '2027-03-02 08:00:00.000000' WHERE source_id = 'a3'")
+    con.close()
+    moved = _times(db)
+
+    for _ in range(2):
+        alembic("downgrade", "0002")
+        old = _times(db)
+        assert old["a1"] == ("2027-02-09 18:00:00.000000", "2027-02-10 20:00:00.000000")
+        assert old["a3"] == ("2027-03-02 00:00:00.000000", None)
+        alembic("upgrade", "head")
+        assert _times(db) == moved
+
+
 def test_upgrade_continues_after_it_was_interrupted(alembic):
     """SQLite adds columns at once but saves converted rows only at the end."""
     db = alembic("upgrade", "0002")

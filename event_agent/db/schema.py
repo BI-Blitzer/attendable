@@ -3,6 +3,7 @@
 An older database holds event times in another form, so using it would show and save wrong times.
 """
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -18,14 +19,15 @@ class DatabaseNotReady(RuntimeError):
     """The database could not be brought to REVISION, so nothing may read or write it."""
 
 
-def upgrade_database() -> None:
-    """Create or update the tables. Raises DatabaseNotReady if that fails."""
+def upgrade_database(url: str | None = None) -> None:
+    """Create or update the tables, by default in the app's database. Raises DatabaseNotReady if that fails."""
     # Not "python -m alembic": the alembic/ folder of this project would be found first
     exe = shutil.which("alembic", path=str(Path(sys.executable).parent)) or "alembic"
     try:
         result = subprocess.run(
             [exe, "-c", str(_ALEMBIC_INI), "upgrade", "head"],
             capture_output=True, text=True, errors="replace", timeout=600,
+            env={**os.environ, "DATABASE_URL": url} if url else None,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise DatabaseNotReady(f"The database could not be updated, and was left as it was: {exc}") from exc
