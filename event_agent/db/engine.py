@@ -1,8 +1,11 @@
 """Async SQLAlchemy engine and session factory."""
 from collections.abc import AsyncGenerator
+
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from event_agent.config.settings import get_settings
+from event_agent.db.schema import check_revision
 
 _engine = None
 _session_factory = None
@@ -24,6 +27,7 @@ def get_engine():
                 echo=False,
                 pool_pre_ping=True,
             )
+        event.listen(_engine.sync_engine, "connect", check_revision)
     return _engine
 
 

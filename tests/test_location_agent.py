@@ -91,3 +91,81 @@ def test_online_location_text_passes(location_agent):
 def test_no_location_passes(location_agent):
     result = location_agent.process(_make_event(location_text=None))
     assert result is not None
+
+
+# ---------------------------------------------------------------------------
+# Unknown venues, geocoder outages and the configured center
+# ---------------------------------------------------------------------------
+
+def _unknown_venue(city, state) -> RawEvent:
+    evt = _make_event(location_text=f"The Back Room, {city}, {state}", is_virtual=False)
+    evt.city, evt.state = city, state
+    return evt
+
+
+def test_unknown_venue_is_placed_by_its_city(location_agent, monkeypatch):
+    """Nominatim rarely knows venue names; the city is enough to judge distance."""
+    monkeypatch.setitem(_COORDS, "Los Angeles, CA", (34.05, -118.24))
+    monkeypatch.setitem(_COORDS, "Newark, NJ", (40.7357, -74.1724))
+    assert location_agent.process(_unknown_venue("Los Angeles", "CA")) is None
+    near = location_agent.process(_unknown_venue("Newark", "NJ"))
+    assert near is not None and 5 < near["distance_miles"] < 15
+
+
+def test_unknown_place_is_kept_without_distance(location_agent):
+    result = location_agent.process(_unknown_venue("Nowhere", "ZZ"))
+    assert result == {"latitude": None, "longitude": None, "distance_miles": None}
+
+
+def test_geocoder_outage_is_not_remembered(location_agent):
+    """A failed lookup must be tried again later instead of disabling the filter until restart."""
+    import event_agent.agents.location_agent as la_module
+    from geopy.exc import GeocoderTimedOut
+
+    far = _make_event(location_text="Los Angeles Convention Center, Los Angeles, CA", is_virtual=False)
+    with patch.object(la_module, "_rate_limited_geocode", side_effect=GeocoderTimedOut("slow")):
+        assert location_agent.process(far)["distance_miles"] is None  # kept, distance unknown
+    assert location_agent.process(far) is None  # geocoder is back → filtered out
+
+
+def test_lookups_stop_for_the_run_after_repeated_failures(location_agent):
+    """Each failed lookup waits 10 seconds or more, so an outage could add an hour to a run."""
+    import event_agent.agents.location_agent as la_module
+    from geopy.exc import GeocoderServiceError
+
+    known = _make_event(location_text="New York Convention Center, New York, NY", is_virtual=False)
+    assert location_agent.process(known)["distance_miles"]
+    with patch.object(la_module, "_rate_limited_geocode", side_effect=GeocoderServiceError("down")) as lookup:
+        for i in range(30):
+            result = location_agent.process(_unknown_venue(f"City {i}", "NY"))
+            assert result == {"latitude": None, "longitude": None, "distance_miles": None}
+            assert location_agent.process(known)["distance_miles"]  # remembered, needs no lookup
+    assert lookup.call_count == 3
+
+    with patch.object(la_module, "_rate_limited_geocode", side_effect=_mock_rate_limited_geocode) as lookup:
+        la_module.LocationAgent().process(_unknown_venue("Newark", "NJ"))  # the next run tries again
+    assert lookup.call_count > 0
+
+
+def test_rate_limiter_reports_outages_instead_of_hiding_them():
+    """swallow_exceptions=True would turn an outage into 'place not found', which is cached."""
+    import event_agent.agents.location_agent as la_module
+    assert la_module._rate_limited_geocode.swallow_exceptions is False
+
+
+def test_center_lat_lon_overrides_zip(monkeypatch):
+    from event_agent.agents.location_agent import LocationAgent
+    from event_agent.config.settings import get_settings
+    monkeypatch.setenv("CENTER_LAT", "41.8781")
+    monkeypatch.setenv("CENTER_LON", "-87.6298")
+    get_settings.cache_clear()
+    assert LocationAgent()._center == (41.8781, -87.6298)
+
+
+def test_radius_boundary(location_agent):
+    nyc_pa = _make_event(location_text="New York Convention Center, New York, NY", is_virtual=False)
+    distance = location_agent.process(nyc_pa)["distance_miles"]
+    location_agent._radius_miles = distance - 0.1
+    assert location_agent.process(nyc_pa) is None
+    location_agent._radius_miles = distance + 0.1
+    assert location_agent.process(nyc_pa) is not None

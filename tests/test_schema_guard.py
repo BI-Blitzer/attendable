@@ -1,0 +1,188 @@
+"""Nothing may read or write a database that migration 0003 has not converted: every time would be wrong."""
+import io
+import os
+import sqlite3
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from click.testing import CliRunner
+from httpx import ASGITransport, AsyncClient
+
+from event_agent.agents.crew import AgentCrew
+from event_agent.api.main import create_app, lifespan
+from event_agent.config.settings import get_settings
+from event_agent.db.schema import DatabaseNotReady, upgrade_database
+
+SIX_PM_IN_NEW_YORK = datetime.fromisoformat("2027-02-10T23:00:00Z")
+
+
+def _insert(db, source_id, start):
+    with sqlite3.connect(db) as con:
+        con.execute(
+            "INSERT INTO events (id, source, source_id, title, event_url, start_datetime) VALUES (?, 'luma', ?, 'T', 'u', ?)",
+            (source_id.ljust(32, "0"), source_id, start),
+        )
+    con.close()
+
+
+@pytest.fixture
+def old_db(alembic, app_db):
+    """A database from the previous version with one event at 18:00."""
+    alembic("upgrade", "0002")
+    _insert(app_db, "a1", "2027-02-10 18:00:00.000000")
+    return app_db
+
+
+def _client(app) -> AsyncClient:
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+async def _starts(client) -> list:
+    starts = [e["start_datetime"] for e in (await client.get("/events")).json()]
+    return [s and datetime.fromisoformat(s) for s in starts]
+
+
+async def test_server_start_updates_the_database_despite_an_impossible_date(old_db, caplog):
+    _insert(old_db, "a2", "0001-01-01 00:00:00.000000")
+    app = create_app()
+    async with lifespan(app), _client(app) as client:
+        assert await _starts(client) == [None, SIX_PM_IN_NEW_YORK]
+    assert "0001-01-01" in caplog.text
+
+
+async def test_server_does_not_start_if_the_update_fails(old_db):
+    with sqlite3.connect(old_db) as con:
+        con.execute("UPDATE alembic_version SET version_num = 'unknown'")
+    con.close()
+    with pytest.raises(DatabaseNotReady):
+        async with lifespan(create_app()):
+            pass
+
+
+async def test_requests_and_runs_refuse_an_old_database(old_db):
+    async with _client(create_app()) as client:
+        with pytest.raises(DatabaseNotReady, match="db init"):
+            await client.get("/events")
+    with patch("event_agent.agents.crew.DiscoveryAgent") as discovery, patch("event_agent.agents.crew.LocationAgent"):
+        with pytest.raises(DatabaseNotReady):
+            await AgentCrew(get_settings()).run()
+    discovery.assert_not_called()  # so no search or LLM call was paid for
+
+
+def test_cli_run_updates_the_database_first(old_db):
+    import main
+
+    def version(*_args, **_kwargs):
+        with sqlite3.connect(old_db) as con:
+            seen.append(con.execute("SELECT version_num FROM alembic_version").fetchone()[0])
+        con.close()
+        return {}
+
+    seen = []
+    with patch("event_agent.agents.crew.AgentCrew") as crew:
+        crew.return_value.run = AsyncMock(side_effect=version)
+        result = CliRunner().invoke(main.cli, ["run"])
+    assert (result.exit_code, seen) == (0, ["0003"]), result.output
+
+
+async def _restore(client, files: dict[str, bytes], damage=lambda data: data):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return await client.post("/backup/restore", files={"file": ("b.zip", damage(buffer.getvalue()))})
+
+
+@pytest.fixture
+def default_db(old_db, monkeypatch):
+    """The app uses event_agent.db, as it does by default; old_db is only the source of a backup."""
+    path = Path("event_agent.db")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{path}")
+    get_settings.cache_clear()
+    return path
+
+
+async def test_restoring_an_old_backup_updates_it(old_db, default_db):
+    assert not default_db.exists()
+    async with _client(create_app()) as client:
+        resp = await _restore(client, {"event_agent.db": old_db.read_bytes()})
+        assert resp.status_code == 200, resp.text
+        assert await _starts(client) == [SIX_PM_IN_NEW_YORK]
+    assert list(Path("backups").iterdir()) == []
+
+
+async def test_restoring_a_backup_keeps_the_previous_database(old_db, default_db):
+    upgrade_database()
+    _insert(default_db, "b1", "2027-05-01 12:00:00.000000")
+    before = default_db.read_bytes()
+    async with _client(create_app()) as client:
+        assert len(await _starts(client)) == 1  # so a connection to the previous file is open
+        resp = await _restore(client, {"event_agent.db": old_db.read_bytes(), "config.json": b"{}"})
+        assert resp.json() == {"ok": True, "restored": ["config.json", "event_agent.db"]}
+        assert await _starts(client) == [SIX_PM_IN_NEW_YORK]
+    [kept] = Path("backups").iterdir()
+    assert kept.read_bytes() == before
+
+
+def _other_database(statement):
+    path = Path("other.db")
+    with sqlite3.connect(path) as con:
+        con.execute(statement)
+    con.close()
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("damaged", [
+    lambda good: b"",
+    lambda good: b"not a database" * 200,
+    lambda good: good[:len(good) // 2],
+    lambda good: _other_database("CREATE TABLE notes (id INTEGER)"),
+    # an events table that cannot be updated
+    lambda good: _other_database("CREATE TABLE events (id INTEGER)"),
+], ids=["empty", "junk", "cut off", "other program", "cannot be updated"])
+async def test_a_damaged_backup_changes_nothing(old_db, default_db, damaged):
+    upgrade_database()
+    _insert(default_db, "b1", "2027-02-10 23:00:00.000000")
+    before = default_db.read_bytes()
+    async with _client(create_app()) as client:
+        resp = await _restore(client, {"config.json": b"{}", "event_agent.db": damaged(old_db.read_bytes())})
+        assert resp.status_code == 400, resp.text
+        assert "othing was restored" in resp.json()["detail"]
+        assert await _starts(client) == [SIX_PM_IN_NEW_YORK]
+    assert default_db.read_bytes() == before
+    assert not Path("config.json").exists()
+    assert list(Path("backups").iterdir()) == []
+    upgrade_database()  # the next start works
+
+
+async def test_a_zip_with_a_damaged_file_changes_nothing(old_db, default_db):
+    upgrade_database()
+    before = default_db.read_bytes()
+    async with _client(create_app()) as client:
+        resp = await _restore(
+            client, {"config.json": b"{}", "event_agent.db": old_db.read_bytes()},
+            damage=lambda data: data.replace(b"SQLite format 3", b"SQLite format X"),
+        )
+    assert resp.status_code == 400, resp.text
+    assert default_db.read_bytes() == before
+    assert not Path("config.json").exists()
+
+
+async def test_the_database_is_put_back_if_the_swap_fails(old_db, default_db):
+    upgrade_database()
+    before = default_db.read_bytes()
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if Path(dst) == default_db and "before_restore" not in str(src):
+            raise PermissionError("in use")
+        real_replace(src, dst)
+
+    async with _client(create_app()) as client:
+        with patch("os.replace", replace):
+            resp = await _restore(client, {"event_agent.db": old_db.read_bytes()})
+    assert resp.status_code == 500 and "othing was restored" in resp.json()["detail"]
+    assert default_db.read_bytes() == before

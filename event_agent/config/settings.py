@@ -1,6 +1,39 @@
-"""Application settings loaded from environment / .env file."""
+"""Application settings: environment / .env file, overridden by config.json (written by the UI)."""
+import json
+import logging
+import os
 from functools import lru_cache
+from pathlib import Path
+
+from dotenv import set_key
+from pydantic import ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+
+CONFIG_FILE = Path("config.json")
+ENV_FILE = Path(".env")
+
+# Settings the UI may change; anything else in config.json is ignored.
+PATCHABLE = (
+    "center_zip", "radius_miles", "center_lat", "center_lon",
+    "enabled_sources", "search_keywords", "vendor_virtual_keywords",
+    "user_keywords", "user_interests_raw", "user_interest_tags",
+    "llm_model", "llm_api_base",
+    "schedule_enabled", "schedule_hour", "schedule_minute",
+    "cleanup_schedule_enabled", "cleanup_day_of_week",
+    "cleanup_schedule_hour", "cleanup_days_past",
+    "searxng_url",
+    "wizard_completed",
+)
+
+# These are kept in .env only. config.json may hold a copy from an earlier version, which runs
+# never used; reading it now could switch to another, more expensive model without notice.
+ENV_ONLY = ("llm_model", "llm_api_base", "searxng_url")
+
+# Every tag is one or two web searches, each with an LLM call, and a search on Eventbrite and Meetup.
+# One "Extract Keywords" click can produce dozens.
+MAX_INTEREST_TAGS = 10
 
 
 class Settings(BaseSettings):
@@ -107,7 +140,47 @@ class Settings(BaseSettings):
         "growth marketing conference",
     ]
 
+    @field_validator("*", mode="before")
+    @classmethod
+    def _comment_is_empty(cls, value):
+        """In a .env file, `KEY=   # note` yields the note as the value."""
+        return "" if isinstance(value, str) and value.startswith("#") else value
+
+
+def load_overrides() -> dict:
+    """Read config.json; an unreadable file counts as empty."""
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_env(values: dict[str, str]) -> None:
+    """Write settings to .env and to the running process."""
+    ENV_FILE.touch()
+    for key, value in values.items():
+        set_key(str(ENV_FILE), key, value)
+        os.environ[key] = value
+    get_settings.cache_clear()
+
+
+def save_overrides(values: dict) -> None:
+    """Save settings changed in the UI, each to the file it is read from."""
+    env = {k.upper(): str(v or "") for k, v in values.items() if k in ENV_ONLY}
+    if env:
+        save_env(env)
+    merged = {**load_overrides(), **values}
+    CONFIG_FILE.write_text(json.dumps({k: v for k, v in merged.items() if k not in ENV_ONLY}, indent=2))
+    get_settings.cache_clear()  # the next pipeline run must see the change
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    overrides = {k: v for k, v in load_overrides().items() if k in PATCHABLE and k not in ENV_ONLY}
+    try:
+        return Settings(**overrides)
+    except ValidationError as exc:
+        bad = {str(err["loc"][0]) for err in exc.errors()}
+        logger.warning("Ignoring invalid config.json values: %s", ", ".join(sorted(bad)))
+        return Settings(**{k: v for k, v in overrides.items() if k not in bad})

@@ -98,6 +98,8 @@ uv run python main.py run --source eventbrite # single source
 Copy `.env.example` (cloud APIs) or `.env.local.example` (fully local) to `.env`.
 
 All settings are also patchable live via `PATCH /config` from the UI settings panel (⚙ gear icon).
+Changes made in the UI are saved to `config.json`, which takes priority over `.env`. API keys, the LLM
+model, the LLM base URL and the SearXNG URL are the exception: the UI saves those to `.env`.
 
 ### LLM providers
 
@@ -129,14 +131,14 @@ CENTER_LON=            # optional: override ZIP centroid
 
 ### Keywords
 
-Two keyword lists control what gets searched:
+These keyword lists control what gets searched. Luma has no keyword search, so it always returns its tech category for your location:
 
 | Setting | Purpose |
 |---|---|
-| `search_keywords` | Geo-targeted (appends ZIP to query). For local physical/hybrid events. |
+| `search_keywords` | Searched on Eventbrite, Meetup and the web (with your ZIP). For local physical/hybrid events. |
 | `user_keywords` | Additional geo-targeted terms added by the user via the Tags popout. |
 | `vendor_virtual_keywords` | Searched globally (no ZIP). For vendor webinars and online events. |
-| `user_interest_tags` | LLM-normalised keywords extracted from the Interests tab; merged into pipeline search terms. |
+| `user_interest_tags` | LLM-normalised keywords extracted from the Interests tab; searched like `search_keywords`. Only the first 10, to limit time and LLM cost. |
 
 Custom terms can be added without restarting — type into the **🏷 Tags** popout and click **+**. They appear in the "No events yet" section until the next pipeline run discovers matching events.
 
@@ -169,7 +171,8 @@ PG_SOURCE_URL=postgresql+psycopg2://... uv run python scripts/migrate_pg_to_sqli
 ## Development
 
 ```bash
-uv run pytest tests/ -v    # run tests (48 tests)
+uv run pytest tests/ -v    # run tests (no network, keys or browser needed)
+uv run ruff check .        # lint; CI runs both on every pull request
 uv run python main.py db migrate -m "description"  # new migration
 ```
 
@@ -222,9 +225,14 @@ internet access to reach Eventbrite, Meetup, and Luma.
 **How do I update?**
 In Pinokio, click **Update**. Your `.env` and `config.json` are preserved automatically.
 
+**How do I go back to an older version?**
+Run `uv run alembic downgrade 0002` before you switch the code to a version before the UTC update
+(migration 0003). It restores the event times that older versions expect.
+
 **How do I back up my events?**
 Open Settings (⚙) → **Schedule** tab → **Backup** button → downloads a ZIP of your database
-and config.
+and config. Restoring one first checks that its database works, and keeps your previous database in
+`backups/`.
 
 ---
 
@@ -243,7 +251,7 @@ and config.
 | `GET` | `/run/{id}` | Poll run status |
 | `GET` | `/stats` | Last-run stats + API key status |
 | `GET` | `/config` | Current merged config |
-| `PATCH` | `/config` | Patch runtime config (persisted to `config.json`) |
+| `PATCH` | `/config` | Patch runtime config (persisted to `config.json` or `.env`) |
 | `GET` | `/setup/status` | Whether first-run setup is needed |
 | `POST` | `/setup/` | Save wizard env vars + config vars |
 | `POST` | `/setup/test-llm` | Test LLM API key connectivity |
