@@ -57,14 +57,39 @@ async def test_clearing_lat_lon_removes_the_override(client):
     assert get_settings().center_lon is None
 
 
-async def test_wizard_llm_choice_replaces_an_older_one(client, monkeypatch):
-    """The wizard saves the model to .env only; an older value in config.json must not win."""
-    monkeypatch.setenv("LLM_MODEL", "")  # restored afterwards; the route writes to os.environ
-    monkeypatch.delenv("LLM_MODEL")
-    await client.patch("/config", json={"llm_model": "ollama/llama3"})
-    await client.post("/setup/", json={"env_vars": {"LLM_MODEL": "gpt-4o"}})
-    assert get_settings().llm_model == "gpt-4o"
+@pytest.fixture
+def restore_env(monkeypatch):
+    """Saving these settings writes to os.environ; undo that after the test."""
+    for name in ("LLM_MODEL", "LLM_API_BASE", "SEARXNG_URL"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
+def test_old_config_file_does_not_change_the_model_in_use(restore_env):
+    """Earlier versions saved a copy in config.json that runs ignored; it can be years out of date."""
+    Path(".env").write_text("LLM_MODEL=mistral/mistral-small-latest\n")
+    Path("config.json").write_text(json.dumps({
+        "llm_model": "gpt-4o", "llm_api_base": "http://old:1234/v1", "searxng_url": "http://old", "center_zip": "60601",
+    }))
+    settings = get_settings()
+    assert (settings.llm_model, settings.llm_api_base) == ("mistral/mistral-small-latest", "")
+    assert settings.searxng_url == ""
+    assert settings.center_zip == "60601"
+
+
+async def test_settings_panel_shows_the_model_in_use(client, restore_env):
+    Path("config.json").write_text(json.dumps({"llm_model": "gpt-4o"}))
+    assert (await client.get("/config")).json()["llm_model"] == get_settings().llm_model == "claude-sonnet-4-6"
+
+
+async def test_newest_llm_choice_wins(client, restore_env):
+    """The settings panel sends PATCH /config, the wizard POST /setup/."""
+    await client.patch("/config", json={"llm_model": "ollama/llama3", "llm_api_base": "http://localhost:11434"})
+    assert (get_settings().llm_model, get_settings().llm_api_base) == ("ollama/llama3", "http://localhost:11434")
+    await client.post("/setup/", json={"env_vars": {"LLM_MODEL": "gpt-4o"}, "config_vars": {"searxng_url": "http://sx"}})
+    assert (get_settings().llm_model, get_settings().searxng_url) == ("gpt-4o", "http://sx")
     assert (await client.get("/config")).json()["llm_model"] == "gpt-4o"
+    assert "gpt-4o" in Path(".env").read_text()
 
 
 def test_one_bad_value_does_not_discard_the_rest():

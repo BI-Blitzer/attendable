@@ -98,7 +98,8 @@ uv run python main.py run --source eventbrite # single source
 Copy `.env.example` (cloud APIs) or `.env.local.example` (fully local) to `.env`.
 
 All settings are also patchable live via `PATCH /config` from the UI settings panel (⚙ gear icon).
-Changes made in the UI are saved to `config.json`, which takes priority over `.env`.
+Changes made in the UI are saved to `config.json`, which takes priority over `.env`. API keys, the LLM
+model, the LLM base URL and the SearXNG URL are the exception: the UI saves those to `.env`.
 
 ### LLM providers
 
@@ -245,7 +246,7 @@ and config.
 | `GET` | `/run/{id}` | Poll run status |
 | `GET` | `/stats` | Last-run stats + API key status |
 | `GET` | `/config` | Current merged config |
-| `PATCH` | `/config` | Patch runtime config (persisted to `config.json`) |
+| `PATCH` | `/config` | Patch runtime config (persisted to `config.json` or `.env`) |
 | `GET` | `/setup/status` | Whether first-run setup is needed |
 | `POST` | `/setup/` | Save wizard env vars + config vars |
 | `POST` | `/setup/test-llm` | Test LLM API key connectivity |

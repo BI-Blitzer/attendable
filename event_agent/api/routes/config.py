@@ -1,23 +1,21 @@
 """Config API routes — read and patch runtime settings, persisted to config.json."""
 from __future__ import annotations
 
-import json
-
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from event_agent.config.settings import CONFIG_FILE, PATCHABLE as _PATCHABLE, get_settings, load_overrides
+from event_agent.config.settings import (
+    PATCHABLE as _PATCHABLE,
+    get_settings,
+    load_overrides,
+    save_overrides as _save_overrides,
+)
 
 router = APIRouter(prefix="/config", tags=["config"])
 
 
 def _load_overrides() -> dict:
     return load_overrides()
-
-
-def _save_overrides(overrides: dict) -> None:
-    CONFIG_FILE.write_text(json.dumps(overrides, indent=2))
-    get_settings.cache_clear()  # the next pipeline run must see the change
 
 
 def _merged() -> dict:
@@ -34,8 +32,8 @@ def _merged() -> dict:
         "user_keywords":           o.get("user_keywords",           s.user_keywords),
         "user_interests_raw":      o.get("user_interests_raw",      s.user_interests_raw),
         "user_interest_tags":      o.get("user_interest_tags",      s.user_interest_tags),
-        "llm_model":               o.get("llm_model",               s.llm_model),
-        "llm_api_base":            o.get("llm_api_base",            s.llm_api_base),
+        "llm_model":               s.llm_model,
+        "llm_api_base":            s.llm_api_base,
         "schedule_enabled":          o.get("schedule_enabled",          s.schedule_enabled),
         "schedule_hour":             o.get("schedule_hour",             s.schedule_hour),
         "schedule_minute":           o.get("schedule_minute",           s.schedule_minute),
@@ -43,7 +41,7 @@ def _merged() -> dict:
         "cleanup_day_of_week":       o.get("cleanup_day_of_week",       s.cleanup_day_of_week),
         "cleanup_schedule_hour":     o.get("cleanup_schedule_hour",     s.cleanup_schedule_hour),
         "cleanup_days_past":         o.get("cleanup_days_past",         s.cleanup_days_past),
-        "searxng_url":               o.get("searxng_url",               s.searxng_url),
+        "searxng_url":               s.searxng_url,
         "wizard_completed":          o.get("wizard_completed",          s.wizard_completed),
     }
 
@@ -133,8 +131,7 @@ async def get_config(request: Request):
 
 @router.patch("", response_model=ConfigOut)
 async def patch_config(patch: ConfigPatch, request: Request):
-    overrides = _load_overrides()
-    schedule_changed = False
+    changes = {}
 
     _PIPELINE_FIELDS = {"schedule_enabled", "schedule_hour", "schedule_minute"}
     _CLEANUP_FIELDS  = {"cleanup_schedule_enabled", "cleanup_day_of_week",
@@ -146,13 +143,13 @@ async def patch_config(patch: ConfigPatch, request: Request):
         value = getattr(patch, field, None)
         cleared = field in ("center_lat", "center_lon") and field in patch.model_fields_set
         if value is not None or cleared:
-            overrides[field] = value
+            changes[field] = value
             if field in _PIPELINE_FIELDS:
                 schedule_changed = True
             if field in _CLEANUP_FIELDS:
                 cleanup_changed = True
 
-    _save_overrides(overrides)
+    _save_overrides(changes)
 
     sched = getattr(request.app.state, "scheduler", None)
     if sched:

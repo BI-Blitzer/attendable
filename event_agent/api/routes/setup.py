@@ -1,20 +1,14 @@
 """Setup API routes — first-run wizard status and config write-through."""
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
-from dotenv import set_key
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from event_agent.api.routes.config import _load_overrides, _save_overrides, _PATCHABLE
-from event_agent.config.settings import get_settings
+from event_agent.api.routes.config import _load_overrides, _PATCHABLE
+from event_agent.config.settings import get_settings, save_env, save_overrides
 from event_agent.scrapers.web_search import searxng_search_url
 
 router = APIRouter(prefix="/setup", tags=["setup"])
-
-_ENV_FILE = Path(".env")
 
 _ALLOWED_ENV_KEYS = {
     "ANTHROPIC_API_KEY",
@@ -112,28 +106,14 @@ async def post_setup(payload: SetupPayload):
     if bad_env:
         raise HTTPException(400, f"Disallowed env key(s): {bad_env}")
 
-    if payload.env_vars:
-        # Ensure .env exists so set_key can write to it
-        if not _ENV_FILE.exists():
-            _ENV_FILE.touch()
-        for k, v in payload.env_vars.items():
-            set_key(str(_ENV_FILE), k, v)
-            os.environ[k] = v
-        # Invalidate settings cache so next call picks up new values
-        get_settings.cache_clear()
-
-    # Write config vars to config.json
     bad_cfg = [k for k in payload.config_vars if k not in _PATCHABLE]
     if bad_cfg:
         raise HTTPException(400, f"Disallowed config key(s): {bad_cfg}")
 
-    # LLM_MODEL etc. exist in both files; keep them equal so an old config.json value cannot win
-    config_vars = {k.lower(): v for k, v in payload.env_vars.items() if k.lower() in _PATCHABLE}
-    config_vars.update(payload.config_vars)
-    if config_vars:
-        overrides = _load_overrides()
-        overrides.update(config_vars)
-        _save_overrides(overrides)
+    if payload.env_vars:
+        save_env(payload.env_vars)
+    if payload.config_vars:
+        save_overrides(payload.config_vars)
 
     return {"ok": True}
 
