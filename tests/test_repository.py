@@ -3,7 +3,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from event_agent.db.models import Event
 from event_agent.db.repository import EventRepository
@@ -108,6 +108,66 @@ async def test_different_events_are_both_listed(db, other):
     await _save(db, _event(start_datetime=datetime(2027, 2, 10, 20, 0, tzinfo=EASTERN)), other)
     async with db() as session:
         assert await EventRepository(session).count_events() == 2
+
+
+NIGHT = datetime(2027, 2, 10, 20, 0, tzinfo=EASTERN)
+
+
+async def _mark(db, source_id, status):
+    [event] = [e for e in await _all(db) if e.source_id == source_id]
+    async with db() as session:
+        await EventRepository(session).set_interest(event.id, status)
+
+
+async def _listed(db, **filters) -> set[str]:
+    async with db() as session:
+        return {e.source_id for e in await EventRepository(session).list_events(**filters)}
+
+
+async def _two_copies(db):
+    """Two copies that are both listed, as earlier versions left them."""
+    await _save(db, _event("luma", "1", title="Other", start_datetime=NIGHT), _event("meetup", "2", start_datetime=NIGHT))
+    async with db() as session:
+        await session.execute(update(Event).values(title="Data Night"))
+        await session.commit()
+
+
+@pytest.mark.parametrize("mark_1, mark_2, shown", [
+    ("attending", None, "1"),
+    ("interested", None, "1"),
+    ("attending", "interested", "1"),
+    ("interested", "attending", "2"),
+    ("attending", "noted", "1"),
+    (None, "attending", "2"),
+    (None, None, "2"),
+])
+async def test_copy_the_user_marked_stays_listed(db, mark_1, mark_2, shown):
+    await _two_copies(db)
+    for source_id, mark in (("1", mark_1), ("2", mark_2)):
+        if mark:
+            await _mark(db, source_id, mark)
+    await _save(db, _event("luma", "1", start_datetime=NIGHT), _event("meetup", "2", start_datetime=NIGHT))
+    assert await _listed(db) == {shown}
+
+
+async def test_dismissing_one_copy_dismisses_the_event(db):
+    await _two_copies(db)
+    await _mark(db, "1", "noted")
+    await _save(db, _event("luma", "1", start_datetime=NIGHT))
+    assert await _listed(db) == set()
+
+
+async def test_marked_copy_that_was_hidden_earlier_comes_back(db):
+    await _two_copies(db)
+    await _mark(db, "1", "attending")
+    first, second = await _all(db)
+    async with db() as session:
+        await session.execute(update(Event).where(Event.source_id == "1").values(canonical_event_id=second.id))
+        await session.commit()
+    assert await _listed(db, interest_statuses=["attending"]) == set()
+    await _save(db, _event("luma", "1", start_datetime=NIGHT))
+    assert await _listed(db, interest_statuses=["attending"]) == {"1"}
+    assert await _listed(db) == {"1"}
 
 
 # ---------------------------------------------------------------------------

@@ -29,6 +29,15 @@ from event_agent.db.models import (
 )
 
 
+# Which copy of an event to list: the one the user cares about most
+_MARK_RANK = {
+    None: 0,
+    InterestStatus.noted: 1,
+    InterestStatus.interested: 2,
+    InterestStatus.attending: 3,
+}
+
+
 def _normalize_name(name: str) -> str:
     """Lowercase, strip punctuation/extra spaces — used as dedup key."""
     name = name.lower().strip()
@@ -273,6 +282,7 @@ class EventRepository:
         """
         Compare the new event against recent events from other sources.
         If fuzzy similarity on (title + date) > threshold, mark as duplicate.
+        The listed copy is the one the user marked, otherwise the one that was there first.
         """
         if not new_event.start_datetime or not new_event.title:
             return
@@ -286,25 +296,38 @@ class EventRepository:
                 Event.id != new_event.id,
             )
         )
-        candidates = result.scalars().all()
-
-        for candidate in candidates:
-            if not candidate.start_datetime:
-                continue
-            if candidate.start_datetime.astimezone().date() != day:
-                continue
-            score = fuzz.token_sort_ratio(
+        matches = [
+            candidate.id for candidate in result.scalars()
+            if candidate.start_datetime
+            and candidate.start_datetime.astimezone().date() == day
+            and fuzz.token_sort_ratio(
                 new_event.title, candidate.title, processor=utils.default_process
+            ) >= threshold
+        ]
+        if not matches:
+            return
+
+        marks = dict((await self.session.execute(
+            select(EventInterest.event_id, EventInterest.status)
+            .where(EventInterest.event_id.in_([new_event.id, *matches]))
+        )).tuples().all())
+
+        def rank(event_id) -> int:
+            return _MARK_RANK[marks.get(event_id)]
+
+        shown = max(matches, key=rank)
+        if rank(new_event.id) > rank(shown):
+            shown = new_event.id
+            hidden = or_(Event.id.in_(matches), Event.canonical_event_id.in_(matches))
+            await self.session.execute(
+                update(Event).where(Event.id == shown).values(canonical_event_id=None)
             )
-            if score >= threshold:
-                # new_event is the duplicate; candidate is canonical
-                await self.session.execute(
-                    update(Event)
-                    .where(Event.id == new_event.id)
-                    .values(canonical_event_id=candidate.id)
-                )
-                await self.session.commit()
-                break
+        else:
+            hidden = Event.id == new_event.id
+        await self.session.execute(
+            update(Event).where(hidden, Event.id != shown).values(canonical_event_id=shown)
+        )
+        await self.session.commit()
 
     # ------------------------------------------------------------------
     # Classification check
@@ -317,19 +340,17 @@ class EventRepository:
         Return the subset of (source, source_id) pairs that already exist in
         the database with a non-null event_type (i.e. already classified).
         """
-        if not pairs:
-            return set()
-        conditions = [
-            and_(Event.source == src, Event.source_id == sid)
-            for src, sid in pairs
-        ]
-        result = await self.session.execute(
-            select(Event.source, Event.source_id).where(
-                Event.event_type.isnot(None),
-                or_(*conditions),
+        found: set[tuple[str, str]] = set()
+        # In groups: SQLite rejects a query with a thousand conditions
+        for i in range(0, len(pairs), 500):
+            result = await self.session.execute(
+                select(Event.source, Event.source_id).where(
+                    Event.event_type.isnot(None),
+                    or_(*[and_(Event.source == src, Event.source_id == sid) for src, sid in pairs[i : i + 500]]),
+                )
             )
-        )
-        return {(row.source, row.source_id) for row in result}
+            found.update((row.source, row.source_id) for row in result)
+        return found
 
     # ------------------------------------------------------------------
     # Query helpers
