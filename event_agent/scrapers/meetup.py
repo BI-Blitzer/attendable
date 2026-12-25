@@ -5,16 +5,15 @@ First-time setup: uv run playwright install chromium
 from __future__ import annotations
 
 import asyncio
-import json as _json
 import logging
 import re
 from urllib.parse import quote_plus
 
 import httpx
-from bs4 import BeautifulSoup
 
 from event_agent.config.settings import get_settings
 from event_agent.scrapers.base import BaseScraper, RawEvent
+from event_agent.scrapers.jsonld import event_fields, find_event
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +70,10 @@ class MeetupScraper(BaseScraper):
                 )
 
                 for keyword in keywords:
-                    evts = await self._fetch_keyword(page, keyword, seen_ids)
-                    results.extend(evts)
+                    try:
+                        results.extend(await self._fetch_keyword(page, keyword, seen_ids))
+                    except Exception as exc:
+                        logger.warning("Meetup: skipping %r: %s", keyword, exc)
 
                 await browser.close()
         except Exception as exc:
@@ -251,44 +252,13 @@ class MeetupScraper(BaseScraper):
                     logger.debug("Meetup JSON-LD: fetch failed for %s: %s", url, exc)
                     return None
 
-            soup = BeautifulSoup(html, "html.parser")
-            for script in soup.find_all("script", type="application/ld+json"):
-                try:
-                    data = _json.loads(script.string or "")
-                except Exception:
-                    continue
-                if not isinstance(data, dict) or data.get("@type") != "Event":
-                    continue
-                name = data.get("name", "")
-                if not name or len(name) < 4:
-                    continue
-
-                start_date = data.get("startDate")
-                end_date = data.get("endDate")
-                description = data.get("description")
-                loc = data.get("location") or {}
-                addr = loc.get("address") or {}
-                city = addr.get("addressLocality")
-                state = addr.get("addressRegion")
-                location_parts = [v for v in [loc.get("name"), city, state] if v]
-                location_text = ", ".join(location_parts) if location_parts else None
-
-                seen_ids.add(eid)
-                return RawEvent(
-                    source=self.source_name,
-                    source_id=eid,
-                    title=name,
-                    description=description,
-                    start_datetime=start_date,
-                    end_datetime=end_date,
-                    location_text=location_text,
-                    is_virtual=False,
-                    url=url,
-                    city=city,
-                    state=state,
-                    raw_data=data,
-                )
-            return None
+            data = find_event(html)
+            if data is None:
+                return None
+            seen_ids.add(eid)
+            return RawEvent(
+                source=self.source_name, source_id=eid, url=url, raw_data=data, **event_fields(data)
+            )
 
         results = await asyncio.gather(*[_fetch_one(u) for u in urls])
         events = [r for r in results if r is not None]
