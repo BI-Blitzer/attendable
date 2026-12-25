@@ -16,7 +16,6 @@ from event_agent.db.models import (
     Company,
     Event,
     EventInterest,
-    EventSource,
     EventSpeaker,
     EventType,
     CostType,

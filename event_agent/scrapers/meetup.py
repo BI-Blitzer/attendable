@@ -192,10 +192,6 @@ class MeetupScraper(BaseScraper):
 
             city, state = _parse_city_state(item.get("locationText") or "")
 
-            organizer_data = None
-            if item.get("groupName"):
-                organizer_data = {"name": item["groupName"]}
-
             events.append(
                 RawEvent(
                     source=self.source_name,

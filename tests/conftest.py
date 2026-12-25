@@ -1,6 +1,41 @@
 """Shared pytest fixtures."""
+import os
+import socket
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
+
+# LiteLLM downloads its price list on import unless told to use the bundled one.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+@pytest.fixture(autouse=True)
+def isolated_workdir(tmp_path, monkeypatch):
+    """Run in an empty folder so a developer's .env or config.json is never read or written."""
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Fail any test that looks up a real host, even if the code under test hides the error."""
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    attempts = []
+    real_getaddrinfo = socket.getaddrinfo
+
+    def guarded(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name in _LOOPBACK:
+            return real_getaddrinfo(host, *args, **kwargs)
+        attempts.append(name)
+        raise OSError(f"network is blocked in tests: {name}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded)
+    yield
+    assert not attempts, f"test tried to reach the network: {attempts}"
 
 
 @pytest.fixture(autouse=True)

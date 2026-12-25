@@ -2,8 +2,7 @@
 import pytest
 from pytest_httpx import HTTPXMock
 
-from event_agent.scrapers.luma import LumaScraper, API_BASE, LUMA_WEB_BASE
-from event_agent.scrapers.base import RawEvent
+from event_agent.scrapers.luma import LumaScraper, LUMA_WEB_BASE
 
 
 BOOTSTRAP_RESPONSE = {

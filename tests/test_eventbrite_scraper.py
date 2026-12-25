@@ -236,7 +236,8 @@ def _playwright_patches(mock_cm):
 
 
 @pytest.mark.asyncio
-async def test_fetch_returns_raw_events():
+async def test_fetch_returns_raw_events(httpx_mock):
+    httpx_mock.add_response(status_code=404, is_reusable=True)  # event pages blocked → slug titles
     mock_cm = _make_playwright_mock(SAMPLE_HREFS)
     with _playwright_patches(mock_cm):
         scraper = EventbriteScraper()

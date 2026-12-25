@@ -13,7 +13,6 @@ import asyncio
 import json as _json
 import logging
 import re
-from urllib.parse import quote
 
 import httpx
 from bs4 import BeautifulSoup

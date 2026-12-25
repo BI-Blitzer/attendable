@@ -4,8 +4,6 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    BigInteger,
-    Boolean,
     DateTime,
     Enum,
     Float,
