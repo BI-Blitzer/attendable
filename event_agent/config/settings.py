@@ -4,7 +4,7 @@ import logging
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,12 @@ class Settings(BaseSettings):
         "product management summit",
         "growth marketing conference",
     ]
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _comment_is_empty(cls, value):
+        """In a .env file, `KEY=   # note` yields the note as the value."""
+        return "" if isinstance(value, str) and value.startswith("#") else value
 
 
 def load_overrides() -> dict:

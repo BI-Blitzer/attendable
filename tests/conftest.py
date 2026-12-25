@@ -5,8 +5,9 @@ import socket
 import pytest
 from unittest.mock import AsyncMock, patch
 
-# LiteLLM downloads its price list on import unless told to use the bundled one.
-os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+# On import LiteLLM downloads its price list and loads a nearby .env, unless told not to.
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+os.environ["LITELLM_MODE"] = "PRODUCTION"
 
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 

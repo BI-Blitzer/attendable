@@ -83,3 +83,27 @@ def test_config_file_cannot_change_other_settings():
     get_settings.cache_clear()
     Path("config.json").write_text(json.dumps({"database_url": "sqlite:///other.db"}))
     assert get_settings().database_url == default
+
+
+# ---------------------------------------------------------------------------
+# Example .env files
+# ---------------------------------------------------------------------------
+
+REPO = Path(__file__).parent.parent
+KEYS = ("anthropic_api_key", "openai_api_key", "gemini_api_key", "brave_api_key", "serp_api_key", "searxng_url")
+
+
+@pytest.mark.parametrize("name", [".env.example", ".env.local.example"])
+def test_example_env_file_sets_no_keys(name, monkeypatch):
+    for key in KEYS:
+        monkeypatch.delenv(key.upper(), raising=False)
+    Path(".env").write_text((REPO / name).read_text(encoding="utf-8"), encoding="utf-8")
+    settings = get_settings()
+    assert {key: getattr(settings, key) for key in KEYS} == {key: "" for key in KEYS}
+
+
+def test_comment_after_an_empty_value_is_not_a_key(monkeypatch):
+    """Anyone who copied the old .env.example still has lines like this."""
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    Path(".env").write_text("BRAVE_API_KEY=           # Brave Search, free tier\n")
+    assert get_settings().brave_api_key == ""

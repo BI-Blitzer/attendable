@@ -98,6 +98,7 @@ uv run python main.py run --source eventbrite # single source
 Copy `.env.example` (cloud APIs) or `.env.local.example` (fully local) to `.env`.
 
 All settings are also patchable live via `PATCH /config` from the UI settings panel (⚙ gear icon).
+Changes made in the UI are saved to `config.json`, which takes priority over `.env`.
 
 ### LLM providers
 
@@ -133,7 +134,7 @@ Two keyword lists control what gets searched:
 
 | Setting | Purpose |
 |---|---|
-| `search_keywords` | Geo-targeted (appends ZIP to query). For local physical/hybrid events. |
+| `search_keywords` | Searched on Eventbrite, Meetup and the web (with your ZIP). For local physical/hybrid events. |
 | `user_keywords` | Additional geo-targeted terms added by the user via the Tags popout. |
 | `vendor_virtual_keywords` | Searched globally (no ZIP). For vendor webinars and online events. |
 | `user_interest_tags` | LLM-normalised keywords extracted from the Interests tab; merged into pipeline search terms. |
@@ -169,7 +170,8 @@ PG_SOURCE_URL=postgresql+psycopg2://... uv run python scripts/migrate_pg_to_sqli
 ## Development
 
 ```bash
-uv run pytest tests/ -v    # run tests (48 tests)
+uv run pytest tests/ -v    # run tests (no network, keys or browser needed)
+uv run ruff check .        # lint; CI runs both on every pull request
 uv run python main.py db migrate -m "description"  # new migration
 ```
 
