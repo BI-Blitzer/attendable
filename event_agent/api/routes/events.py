@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from event_agent.agents.crew import AgentCrew
 from event_agent.config.settings import get_settings
 from event_agent.db.engine import get_session
+from event_agent.db.models import InterestStatus
 from event_agent.db.repository import EventRepository
 
 import logging
@@ -289,7 +290,7 @@ async def get_event(event_id: uuid.UUID, session: AsyncSession = Depends(get_ses
 
 
 class InterestBody(BaseModel):
-    status: str | None = None  # "noted" | "interested" | "attending" | null to clear
+    status: InterestStatus | None = None  # null to clear
 
 
 @router.patch("/events/{event_id}/interest", status_code=204)
