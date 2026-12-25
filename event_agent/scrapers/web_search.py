@@ -41,7 +41,6 @@ class WebSearchScraper(BaseScraper):
         self._center_zip = settings.center_zip
         self._radius_miles = settings.radius_miles
         self._vendor_virtual_keywords = settings.vendor_virtual_keywords
-        self._user_keywords = settings.user_keywords
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
     async def _search_brave(self, http: httpx.AsyncClient, query: str) -> list[dict]:
@@ -248,10 +247,9 @@ Return only the JSON array, no explanation."""
         seen_ids: set[str] = set()
 
         years = _search_years()
-        effective_geo = list(keywords) + list(self._user_keywords)
         async with httpx.AsyncClient() as http:
             # ── Geo-targeted: local physical/hybrid events ────────────────────
-            for keyword in effective_geo:
+            for keyword in keywords:
                 for year in years:
                     query = f"{keyword} {year} near {self._center_zip}"
                     search_results = await self._search(http, query)

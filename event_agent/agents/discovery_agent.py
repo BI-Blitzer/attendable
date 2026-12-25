@@ -32,12 +32,19 @@ class DiscoveryAgent:
         self._scrapers: list[BaseScraper] = []
         for name in enabled:
             cls = SCRAPER_REGISTRY.get(name)
-            if cls:
-                self._scrapers.append(cls())
-            else:
+            if not cls:
                 logger.warning("Unknown scraper source: %s", name)
+                continue
+            try:
+                self._scrapers.append(cls())
+            except Exception as exc:
+                logger.error("Scraper %s could not start: %s", name, exc)
 
-        self._keywords = settings.search_keywords
+        # Built-in terms plus the user's own (Tags popout, Interests tab), without repeats
+        unique: dict[str, str] = {}
+        for kw in settings.search_keywords + settings.user_keywords + settings.user_interest_tags:
+            unique.setdefault(kw.strip().lower(), kw)
+        self._keywords = list(unique.values())
 
     async def fetch_all(
         self,
