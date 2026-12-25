@@ -65,7 +65,8 @@ class AgentCrew:
         for idx, raw_event in enumerate(raw_events):
             if idx % 50 == 0:
                 _progress(f"Locating {idx} / {total_raw}…")
-            geo_data = self._location_agent.process(raw_event)
+            # In a thread: each geocoder call waits about a second, which would freeze the web UI
+            geo_data = await asyncio.to_thread(self._location_agent.process, raw_event)
             if geo_data is not None:
                 located.append((raw_event, geo_data))
 
