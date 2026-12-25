@@ -51,3 +51,17 @@ def no_rate_limiter_sleep():
     """Patch time.sleep so geopy RateLimiter delays are instant in all tests."""
     with patch("time.sleep", return_value=None):
         yield
+
+
+@pytest.fixture
+async def db(tmp_path):
+    """Session factory for an empty SQLite database, the app's default database type."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from event_agent.db.models import Base
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()

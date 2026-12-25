@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime
+
+from dateutil import parser as dtparser
+from dateutil import tz
 
 from event_agent.agents.base import BaseAgent
 from event_agent.scrapers.base import RawEvent
@@ -83,9 +87,9 @@ class ClassifierAgent(BaseAgent):
 
     def _to_event_data(self, raw_event: RawEvent, cls: dict) -> dict:
         """Merge classifier output with the raw event into a flat event dict."""
-        # Parse datetimes
-        start_dt = self._parse_dt(cls.get("normalized_start") or raw_event.start_datetime)
-        end_dt = self._parse_dt(cls.get("normalized_end") or raw_event.end_datetime)
+        zone = cls.get("timezone")
+        start_dt = self._best_dt(raw_event.start_datetime, cls.get("normalized_start"), zone)
+        end_dt = self._best_dt(raw_event.end_datetime, cls.get("normalized_end"), zone)
 
         # Determine event_type
         event_type = cls.get("event_type")
@@ -130,11 +134,21 @@ class ClassifierAgent(BaseAgent):
         }
 
     @staticmethod
-    def _parse_dt(value: str | None) -> datetime | None:
-        if not value:
-            return None
-        from dateutil import parser as dtparser
-        try:
-            return dtparser.parse(value)
-        except Exception:
-            return None
+    def _best_dt(scraped: str | None, from_llm: str | None, zone: str | None) -> datetime | None:
+        """Prefer the site's own time when it is exact (has an offset); LLMs tend to drop the offset."""
+        exact = parse_dt(scraped)
+        if exact and exact.tzinfo:
+            return exact
+        dt = parse_dt(from_llm) or exact
+        if dt and dt.tzinfo is None and zone:
+            dt = dt.replace(tzinfo=tz.gettz(str(zone)))  # unknown zone → stays without one
+        return dt
+
+
+def parse_dt(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return dtparser.parse(re.sub(r"\[[^\]]*\]$", "", value))  # drop Java's "[US/Eastern]" suffix
+    except (TypeError, ValueError, OverflowError):
+        return None

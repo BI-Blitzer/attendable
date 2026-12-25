@@ -1,6 +1,6 @@
 """SQLAlchemy ORM models."""
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone as tz
 from decimal import Decimal
 
 from sqlalchemy import (
@@ -14,13 +14,30 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy import JSON, Uuid
+from sqlalchemy import JSON, TypeDecorator, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 import enum
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class UTCDateTime(TypeDecorator):
+    """Store UTC and return aware datetimes; SQLite would silently drop the time zone.
+
+    A datetime without a time zone is taken as this computer's local time.
+    """
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else value.astimezone(tz.utc)
+
+    def process_result_value(self, value, dialect):
+        if value is None or value.tzinfo:
+            return value
+        return value.replace(tzinfo=tz.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -99,7 +116,7 @@ class Company(Base):
     website: Mapped[str | None] = mapped_column(String(512))
     linkedin_url: Mapped[str | None] = mapped_column(String(512))
     description: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, server_default=func.now())
 
     people: Mapped[list["Person"]] = relationship("Person", back_populates="company")
     organized_events: Mapped[list["Event"]] = relationship(
@@ -119,7 +136,7 @@ class Person(Base):
     company_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("companies.id"), nullable=True)
     linkedin_url: Mapped[str | None] = mapped_column(String(512))
     email: Mapped[str | None] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, server_default=func.now())
 
     company: Mapped["Company | None"] = relationship("Company", back_populates="people")
     speaker_roles: Mapped[list["EventSpeaker"]] = relationship("EventSpeaker", back_populates="person")
@@ -153,8 +170,8 @@ class Event(Base):
         Enum(EventType, name="event_type_enum"), nullable=True
     )
 
-    start_datetime: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    end_datetime: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    start_datetime: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    end_datetime: Mapped[datetime | None] = mapped_column(UTCDateTime)
     timezone: Mapped[str | None] = mapped_column(String(64))
 
     venue_name: Mapped[str | None] = mapped_column(String(255))
@@ -183,9 +200,9 @@ class Event(Base):
 
     raw_data: Mapped[dict | None] = mapped_column(JSON)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+        UTCDateTime, server_default=func.now(), onupdate=func.now()
     )
 
     # Relationships
@@ -211,7 +228,7 @@ class EventInterest(Base):
         Enum(InterestStatus, name="interest_status_enum"), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+        UTCDateTime, server_default=func.now(), onupdate=func.now()
     )
 
 

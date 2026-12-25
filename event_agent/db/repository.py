@@ -277,8 +277,8 @@ class EventRepository:
         if not new_event.start_datetime or not new_event.title:
             return
 
-        # Fetch candidates from same day, different source
-        date_str = new_event.start_datetime.date().isoformat()
+        # Fetch candidates from same day (in local time), different source
+        day = new_event.start_datetime.astimezone().date()
         result = await self.session.execute(
             select(Event).where(
                 Event.source != new_event.source,
@@ -291,7 +291,7 @@ class EventRepository:
         for candidate in candidates:
             if not candidate.start_datetime:
                 continue
-            if candidate.start_datetime.date().isoformat() != date_str:
+            if candidate.start_datetime.astimezone().date() != day:
                 continue
             score = fuzz.token_sort_ratio(new_event.title, candidate.title)
             if score >= threshold:
