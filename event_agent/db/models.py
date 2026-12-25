@@ -173,6 +173,9 @@ class Event(Base):
     start_datetime: Mapped[datetime | None] = mapped_column(UTCDateTime)
     end_datetime: Mapped[datetime | None] = mapped_column(UTCDateTime)
     timezone: Mapped[str | None] = mapped_column(String(64))
+    # The text these held before migration 0003 made them UTC; only its downgrade reads them
+    start_datetime_old: Mapped[str | None] = mapped_column(String(64))
+    end_datetime_old: Mapped[str | None] = mapped_column(String(64))
 
     venue_name: Mapped[str | None] = mapped_column(String(255))
     address: Mapped[str | None] = mapped_column(String(512))

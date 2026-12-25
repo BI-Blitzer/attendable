@@ -1,6 +1,10 @@
 """Shared pytest fixtures."""
 import os
+import shutil
 import socket
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from unittest.mock import AsyncMock, patch
@@ -66,3 +70,36 @@ async def db(tmp_path):
         await conn.run_sync(Base.metadata.create_all)
     yield async_sessionmaker(engine, expire_on_commit=False)
     await engine.dispose()
+
+
+@pytest.fixture
+def alembic(tmp_path):
+    """Run Alembic on a temporary SQLite file, on a computer in New York."""
+    db = tmp_path / "old.db"
+    exe = shutil.which("alembic", path=str(Path(sys.executable).parent)) or "alembic"
+    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db.as_posix()}", "TZ": "America/New_York"}
+
+    def run(*args):
+        result = subprocess.run([exe, *args], cwd=Path(__file__).parent.parent, env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        run.log = result.stderr
+        return db
+    return run
+
+
+@pytest.fixture
+async def app_db(tmp_path, monkeypatch):
+    """Point the app itself at the file the `alembic` fixture uses."""
+    from event_agent.config.settings import get_settings
+    from event_agent.db import engine
+
+    path = tmp_path / "old.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{path.as_posix()}")
+    monkeypatch.setenv("TZ", "America/New_York")
+    monkeypatch.setattr(engine, "_engine", None)
+    monkeypatch.setattr(engine, "_session_factory", None)
+    get_settings.cache_clear()
+    yield path
+    if engine._engine is not None:
+        await engine._engine.dispose()
+    get_settings.cache_clear()
