@@ -6,7 +6,7 @@ import logging
 from collections import Counter
 from typing import Callable
 
-from event_agent.agents.classifier_agent import ClassifierAgent
+from event_agent.agents.classifier_agent import ClassifierAgent, parse_dt
 from event_agent.agents.discovery_agent import DiscoveryAgent
 from event_agent.agents.location_agent import LocationAgent
 from event_agent.config.settings import Settings
@@ -127,20 +127,27 @@ class AgentCrew:
                     inserted += 1
                 except Exception as exc:
                     logger.error("Upsert failed for %r: %s", event_data.get("title"), exc)
+                    await session.rollback()  # otherwise every later save fails too
                     errors += 1
 
             for raw_event, geo_data in to_update_geo:
                 try:
-                    # Only refresh geo fields — everything else is already correct in DB.
-                    # Passing raw string datetimes from scrapers would cause type errors.
+                    # Refresh distance, and the date if the site gives an exact one (events
+                    # get rescheduled). Everything else is already correct in DB.
+                    dates = {
+                        "start_datetime": parse_dt(raw_event.start_datetime),
+                        "end_datetime": parse_dt(raw_event.end_datetime),
+                    }
                     await repo.upsert_event({
                         "source": raw_event.source,
                         "source_id": raw_event.source_id,
+                        **{k: dt for k, dt in dates.items() if dt and dt.tzinfo},
                         **geo_data,
                     })
                     inserted += 1
                 except Exception as exc:
-                    logger.error("Geo-update failed for %r: %s", raw_event.title, exc)
+                    logger.error("Update failed for %r: %s", raw_event.title, exc)
+                    await session.rollback()
                     errors += 1
 
         summary = {

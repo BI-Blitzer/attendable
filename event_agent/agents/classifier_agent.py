@@ -53,7 +53,7 @@ class ClassifierAgent(BaseAgent):
     async def classify(self, raw_event: RawEvent) -> dict:
         """
         Send the raw event to Claude and return the extracted classification dict.
-        Falls back to empty defaults on failure.
+        On failure event_type stays None, so the next run classifies the event again.
         """
         # Build a clean dict to send — avoid sending huge raw_data blobs
         event_dict = {
@@ -79,6 +79,8 @@ class ClassifierAgent(BaseAgent):
                 if text.startswith("json"):
                     text = text[4:]
             classification = json.loads(text)
+            if not isinstance(classification, dict):
+                raise ValueError("expected a JSON object")
         except Exception as exc:
             logger.error("Classifier failed for event %r: %s", raw_event.title, exc)
             classification = {}
@@ -93,11 +95,14 @@ class ClassifierAgent(BaseAgent):
 
         # Determine event_type
         event_type = cls.get("event_type")
-        if not event_type:
-            if raw_event.is_virtual:
-                event_type = "virtual"
-            else:
-                event_type = "physical"
+        if event_type not in ("virtual", "physical", "hybrid"):
+            event_type = "virtual" if raw_event.is_virtual else "physical"
+        if not cls:
+            event_type = None  # classification failed
+
+        cost_type = cls.get("cost_type")
+        if cost_type not in ("free", "paid"):
+            cost_type = None
 
         cost_amount = cls.get("cost_amount")
         if cost_amount is not None:
@@ -123,13 +128,13 @@ class ClassifierAgent(BaseAgent):
             "country": cls.get("country"),
             "registration_url": None,
             "event_url": raw_event.url,
-            "cost_type": cls.get("cost_type", "free"),
+            "cost_type": cost_type,
             "cost_amount": cost_amount,
-            "organizer_data": cls.get("organizer"),
-            "sponsors_data": cls.get("sponsors", []),
-            "speakers_data": cls.get("speakers", []),
-            "industry_tags": cls.get("industry_tags", []),
-            "technology_tags": cls.get("technology_tags", []),
+            "organizer_data": next(iter(_items([cls.get("organizer")], dict)), None),
+            "sponsors_data": _items(cls.get("sponsors"), dict),
+            "speakers_data": _items(cls.get("speakers"), dict),
+            "industry_tags": _items(cls.get("industry_tags"), str),
+            "technology_tags": _items(cls.get("technology_tags"), str),
             "raw_data": raw_event.raw_data,
         }
 
@@ -143,6 +148,11 @@ class ClassifierAgent(BaseAgent):
         if dt and dt.tzinfo is None and zone:
             dt = dt.replace(tzinfo=tz.gettz(str(zone)))  # unknown zone → stays without one
         return dt
+
+
+def _items(value, kind: type) -> list:
+    """The LLM may answer null or mix in other types; keep only what storage can use."""
+    return [v for v in value if isinstance(v, kind)] if isinstance(value, list) else []
 
 
 def parse_dt(value: str | None) -> datetime | None:
