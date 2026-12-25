@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from event_agent.api.routes.config import _load_overrides, _save_overrides, _PATCHABLE
 from event_agent.config.settings import get_settings
+from event_agent.scrapers.web_search import searxng_search_url
 
 router = APIRouter(prefix="/setup", tags=["setup"])
 
@@ -198,8 +199,8 @@ async def test_search_connection(payload: TestSearchPayload):
             )
             r.raise_for_status()
         elif payload.provider == "searxng":
-            base = (payload.url or "http://localhost:8080").rstrip("/")
-            r = httpx.get(f"{base}/search", params={"q": "tech conference", "format": "json"}, timeout=10)
+            url = searxng_search_url(payload.url or "http://localhost:8080")
+            r = httpx.get(url, params={"q": "tech conference", "format": "json"}, timeout=10)
             r.raise_for_status()
         # ddg: always passes, no key needed
         return {"ok": True}

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from datetime import date
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import litellm
@@ -25,8 +27,24 @@ def _search_years() -> list[str]:
     if today.month >= 10:
         years.append(str(today.year + 1))
     return years
+
+
 SERPAPI_URL = "https://serpapi.com/search"
 DDG_URL = "https://html.duckduckgo.com/html/"
+
+
+def searxng_search_url(url: str) -> str:
+    """Accept either the SearXNG base URL or its /search URL."""
+    base = url.rstrip("/")
+    return base if base.endswith("/search") else f"{base}/search"
+
+
+def _ddg_target(href: str) -> str | None:
+    """DuckDuckGo wraps results as //duckduckgo.com/l/?uddg=<real url>; ads use /y.js."""
+    parsed = urlparse(href)
+    if not (parsed.hostname or "").endswith("duckduckgo.com"):
+        return href
+    return parse_qs(parsed.query).get("uddg", [None])[0]
 
 
 class WebSearchScraper(BaseScraper):
@@ -74,7 +92,7 @@ class WebSearchScraper(BaseScraper):
     async def _search_searxng(self, http: httpx.AsyncClient, query: str) -> list[dict]:
         try:
             response = await http.get(
-                self._searxng_url,
+                searxng_search_url(self._searxng_url),
                 params={"q": query, "format": "json"},
                 timeout=30,
             )
@@ -98,15 +116,22 @@ class WebSearchScraper(BaseScraper):
                 follow_redirects=True,
             )
             from bs4 import BeautifulSoup
+            if "bots use duckduckgo" in response.text.lower():
+                logger.warning(
+                    "DuckDuckGo answered with a bot check, so this search found nothing. "
+                    "Set up Brave Search, SerpAPI or SearXNG in Settings."
+                )
+                return []
             soup = BeautifulSoup(response.text, "html.parser")
             results = []
             for result in soup.select(".result"):
                 a = result.select_one(".result__a")
                 snippet = result.select_one(".result__snippet")
-                if a:
+                link = _ddg_target(a.get("href", "")) if a else None
+                if link:
                     results.append({
                         "title": a.get_text(strip=True),
-                        "link": a.get("href", ""),
+                        "link": link,
                         "snippet": snippet.get_text(strip=True) if snippet else "",
                     })
             return results[:10]
@@ -207,7 +232,6 @@ Return only the JSON array, no explanation."""
         )
         text = (response.choices[0].message.content or "").strip()
 
-        import json
         try:
             # Strip markdown code fences if present
             if text.startswith("```"):
@@ -218,17 +242,20 @@ Return only the JSON array, no explanation."""
         except Exception as exc:
             logger.debug("Failed to parse Claude response: %s\nResponse: %s", exc, text)
             return []
+        if not isinstance(events_data, list):
+            logger.warning("WebSearch: expected a list of events for %r, skipping", keyword)
+            return []
 
         raw_events = []
         for item in events_data:
-            url = item.get("url", "")
-            if not url:
+            if not isinstance(item, dict) or not item.get("url") or not item.get("title"):
                 continue
+            url = item["url"]
             source_id = hashlib.md5(url.encode()).hexdigest()[:24]
             raw_events.append(RawEvent(
                 source=self.source_name,
                 source_id=source_id,
-                title=item.get("title", ""),
+                title=item["title"],
                 description=item.get("description"),
                 start_datetime=item.get("start_date"),
                 location_text=item.get("location"),
@@ -242,6 +269,17 @@ Return only the JSON array, no explanation."""
         )
         return raw_events
 
+    async def _search_events(
+        self, http: httpx.AsyncClient, query: str, keyword: str, virtual_only: bool = False
+    ) -> list[RawEvent]:
+        """One search plus LLM extraction. A failure costs this query only."""
+        try:
+            search_results = await self._search(http, query)
+            return await self._extract_events_from_results(search_results, keyword, virtual_only)
+        except Exception as exc:
+            logger.warning("WebSearch: skipping %r: %s", query, exc)
+            return []
+
     async def fetch(self, keywords: list[str]) -> list[RawEvent]:
         results: list[RawEvent] = []
         seen_ids: set[str] = set()
@@ -252,8 +290,7 @@ Return only the JSON array, no explanation."""
             for keyword in keywords:
                 for year in years:
                     query = f"{keyword} {year} near {self._center_zip}"
-                    search_results = await self._search(http, query)
-                    events = await self._extract_events_from_results(search_results, keyword)
+                    events = await self._search_events(http, query, keyword)
                     for evt in events:
                         if evt.source_id not in seen_ids:
                             seen_ids.add(evt.source_id)
@@ -269,10 +306,7 @@ Return only the JSON array, no explanation."""
                 for keyword in self._vendor_virtual_keywords:
                     for year in years:
                         query = f"{keyword} {year}"
-                        search_results = await self._search(http, query)
-                        events = await self._extract_events_from_results(
-                            search_results, keyword, virtual_only=True
-                        )
+                        events = await self._search_events(http, query, keyword, virtual_only=True)
                         for evt in events:
                             if evt.source_id not in seen_ids:
                                 seen_ids.add(evt.source_id)
