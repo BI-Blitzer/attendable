@@ -1,6 +1,7 @@
 """Backup / restore API routes."""
 from __future__ import annotations
 
+import asyncio
 import io
 import zipfile
 from datetime import datetime
@@ -10,6 +11,8 @@ from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 
 from event_agent.config.settings import get_settings
+from event_agent.db.engine import get_engine
+from event_agent.db.schema import DatabaseNotReady, upgrade_database
 
 router = APIRouter(prefix="/backup", tags=["backup"])
 
@@ -66,5 +69,13 @@ async def restore_backup(file: UploadFile):
 
     # Settings come from .env and config.json, so re-read them
     get_settings.cache_clear()
+
+    # The backup may come from an older version. Open connections were checked before the
+    # file changed, so close them.
+    await get_engine().dispose()
+    try:
+        await asyncio.to_thread(upgrade_database)
+    except DatabaseNotReady as exc:
+        raise HTTPException(500, f"The files were restored, but the events cannot be used. {exc}")
 
     return {"ok": True, "restored": sorted(restored)}

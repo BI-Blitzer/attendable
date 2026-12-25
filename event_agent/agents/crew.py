@@ -6,6 +6,8 @@ import logging
 from collections import Counter
 from typing import Callable
 
+from sqlalchemy import text
+
 from event_agent.agents.classifier_agent import ClassifierAgent, parse_dt
 from event_agent.agents.discovery_agent import DiscoveryAgent
 from event_agent.agents.location_agent import LocationAgent
@@ -54,6 +56,11 @@ class AgentCrew:
 
         logger.info("AgentCrew: starting pipeline (source_filter=%s)", source_filter)
 
+        # Fail before spending time and LLM calls if the database cannot be used
+        factory = get_session_factory()
+        async with factory() as session:
+            await session.execute(text("SELECT 1"))
+
         # Step 1: Discovery — sequential (with callback) so UI shows per-scraper status
         discovery = DiscoveryAgent(source_filter=source_filter)
         raw_events = await discovery.fetch_all(progress_callback=_progress)
@@ -74,7 +81,6 @@ class AgentCrew:
 
         # Step 3: Skip events already classified in the DB
         _progress(f"Checking {len(located)} events against database…")
-        factory = get_session_factory()
         async with factory() as check_session:
             repo = EventRepository(check_session)
             already_classified = await repo.get_classified_source_ids(
