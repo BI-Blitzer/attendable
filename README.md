@@ -131,14 +131,14 @@ CENTER_LON=            # optional: override ZIP centroid
 
 ### Keywords
 
-Two keyword lists control what gets searched:
+These keyword lists control what gets searched. Luma has no keyword search, so it always returns its tech category for your location:
 
 | Setting | Purpose |
 |---|---|
 | `search_keywords` | Searched on Eventbrite, Meetup and the web (with your ZIP). For local physical/hybrid events. |
 | `user_keywords` | Additional geo-targeted terms added by the user via the Tags popout. |
 | `vendor_virtual_keywords` | Searched globally (no ZIP). For vendor webinars and online events. |
-| `user_interest_tags` | LLM-normalised keywords extracted from the Interests tab; merged into pipeline search terms. |
+| `user_interest_tags` | LLM-normalised keywords extracted from the Interests tab; searched like `search_keywords`. Only the first 10, to limit time and LLM cost. |
 
 Custom terms can be added without restarting — type into the **🏷 Tags** popout and click **+**. They appear in the "No events yet" section until the next pipeline run discovers matching events.
 
@@ -224,6 +224,10 @@ internet access to reach Eventbrite, Meetup, and Luma.
 
 **How do I update?**
 In Pinokio, click **Update**. Your `.env` and `config.json` are preserved automatically.
+
+**How do I go back to an older version?**
+Run `uv run alembic downgrade 0002` before you switch the code to a version before the UTC update
+(migration 0003). It restores the event times that older versions expect.
 
 **How do I back up my events?**
 Open Settings (⚙) → **Schedule** tab → **Backup** button → downloads a ZIP of your database

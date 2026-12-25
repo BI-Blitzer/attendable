@@ -31,6 +31,10 @@ PATCHABLE = (
 # never used; reading it now could switch to another, more expensive model without notice.
 ENV_ONLY = ("llm_model", "llm_api_base", "searxng_url")
 
+# Every tag is one or two web searches, each with an LLM call, and a search on Eventbrite and Meetup.
+# One "Extract Keywords" click can produce dozens.
+MAX_INTEREST_TAGS = 10
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

@@ -128,6 +128,25 @@ def test_geocoder_outage_is_not_remembered(location_agent):
     assert location_agent.process(far) is None  # geocoder is back → filtered out
 
 
+def test_lookups_stop_for_the_run_after_repeated_failures(location_agent):
+    """Each failed lookup waits 10 seconds or more, so an outage could add an hour to a run."""
+    import event_agent.agents.location_agent as la_module
+    from geopy.exc import GeocoderServiceError
+
+    known = _make_event(location_text="New York Convention Center, New York, NY", is_virtual=False)
+    assert location_agent.process(known)["distance_miles"]
+    with patch.object(la_module, "_rate_limited_geocode", side_effect=GeocoderServiceError("down")) as lookup:
+        for i in range(30):
+            result = location_agent.process(_unknown_venue(f"City {i}", "NY"))
+            assert result == {"latitude": None, "longitude": None, "distance_miles": None}
+            assert location_agent.process(known)["distance_miles"]  # remembered, needs no lookup
+    assert lookup.call_count == 3
+
+    with patch.object(la_module, "_rate_limited_geocode", side_effect=_mock_rate_limited_geocode) as lookup:
+        la_module.LocationAgent().process(_unknown_venue("Newark", "NJ"))  # the next run tries again
+    assert lookup.call_count > 0
+
+
 def test_rate_limiter_reports_outages_instead_of_hiding_them():
     """swallow_exceptions=True would turn an outage into 'place not found', which is cached."""
     import event_agent.agents.location_agent as la_module

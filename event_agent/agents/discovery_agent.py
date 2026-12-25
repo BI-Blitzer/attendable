@@ -5,7 +5,7 @@ import asyncio
 import logging
 from typing import Callable
 
-from event_agent.config.settings import get_settings
+from event_agent.config.settings import MAX_INTEREST_TAGS, get_settings
 from event_agent.scrapers.base import BaseScraper, RawEvent
 from event_agent.scrapers.eventbrite import EventbriteScraper
 from event_agent.scrapers.luma import LumaScraper
@@ -40,9 +40,16 @@ class DiscoveryAgent:
             except Exception as exc:
                 logger.error("Scraper %s could not start: %s", name, exc)
 
+        tags = settings.user_interest_tags
+        if len(tags) > MAX_INTEREST_TAGS:
+            logger.warning(
+                "Searching the first %d of %d interest tags; left out: %s",
+                MAX_INTEREST_TAGS, len(tags), ", ".join(tags[MAX_INTEREST_TAGS:]),
+            )
+
         # Built-in terms plus the user's own (Tags popout, Interests tab), without repeats
         unique: dict[str, str] = {}
-        for kw in settings.search_keywords + settings.user_keywords + settings.user_interest_tags:
+        for kw in settings.search_keywords + settings.user_keywords + tags[:MAX_INTEREST_TAGS]:
             unique.setdefault(kw.strip().lower(), kw)
         self._keywords = list(unique.values())
 

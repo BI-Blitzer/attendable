@@ -5,6 +5,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from event_agent.config.settings import (
+    MAX_INTEREST_TAGS,
     PATCHABLE as _PATCHABLE,
     get_settings,
     load_overrides,
@@ -81,6 +82,7 @@ class ConfigOut(BaseModel):
     user_keywords: list[str]
     user_interests_raw: str = ""
     user_interest_tags: list[str] = []
+    max_interest_tags: int = MAX_INTEREST_TAGS
     llm_model: str
     llm_api_base: str
     schedule_enabled: bool

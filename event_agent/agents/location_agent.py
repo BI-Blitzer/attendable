@@ -5,6 +5,7 @@ import logging
 from functools import lru_cache
 
 from geopy.distance import geodesic
+from geopy.exc import GeocoderServiceError
 from geopy.extra.rate_limiter import RateLimiter
 from geopy.geocoders import Nominatim
 
@@ -27,9 +28,26 @@ _rate_limited_geocode = RateLimiter(
 )
 
 
+# A failed lookup takes 10 to 40 seconds with its retries. After this many in a row the geocoder
+# counts as down until the next run; places already looked up still come from the cache.
+_MAX_FAILURES = 3
+_failures = 0
+
+
 @lru_cache(maxsize=512)
 def _geocode(location_text: str) -> tuple[float, float] | None:
-    loc = _rate_limited_geocode(location_text)
+    global _failures
+    if _failures >= _MAX_FAILURES:
+        raise GeocoderServiceError("not tried, the geocoder is down")
+    try:
+        loc = _rate_limited_geocode(location_text)
+    except Exception as exc:
+        _failures += 1
+        logger.warning("Geocoder error for %r: %s", location_text, exc)
+        if _failures == _MAX_FAILURES:
+            logger.warning("Geocoder failed %d times in a row; events in this run may lack a distance", _failures)
+        raise
+    _failures = 0
     return (loc.latitude, loc.longitude) if loc else None
 
 
@@ -51,6 +69,8 @@ def center_point(settings: Settings) -> tuple[float, float] | None:
 
 class LocationAgent:
     def __init__(self):
+        global _failures
+        _failures = 0  # a new run tries again
         settings = get_settings()
         self._center_zip = settings.center_zip
         self._radius_miles = settings.radius_miles
@@ -72,8 +92,7 @@ class LocationAgent:
             if coords is None and raw_event.city and raw_event.state:
                 # Venue names are often unknown to the geocoder; the city is close enough
                 coords = _geocode(f"{raw_event.city}, {raw_event.state}")
-        except Exception as exc:
-            logger.warning("Geocoder error for %r: %s", raw_event.location_text, exc)
+        except Exception:  # already logged
             coords = None
         if coords is None:
             logger.debug("Could not geocode %r — keeping event", raw_event.location_text)

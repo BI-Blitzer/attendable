@@ -2545,9 +2545,6 @@ _HTML = """<!DOCTYPE html>
     const clean  = cfg.cleanup_schedule_enabled !== false;
     const cDay   = cfg.cleanup_day_of_week ?? 6;
     const days   = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-    const interestChips = (cfg.user_interest_tags || []).map(t =>
-      `<span class="interest-chip" data-tag="${_ea(t)}">${_ea(t)}<button onclick="removeInterestTag(this.parentElement.dataset.tag)" title="Remove">×</button></span>`
-    ).join('');
     const t = _settingsActiveTab;
     const tabs = [
       {id:'location',  label:'📍 Location'},
@@ -2599,7 +2596,7 @@ _HTML = """<!DOCTYPE html>
           <span id="interestsProcessMsg" style="font-size:.78rem;color:#666"></span>
         </div>
         <div id="interestTagsWrap" style="margin-top:.75rem;display:flex;flex-wrap:wrap;gap:.4rem;min-height:1.5rem">
-          ${interestChips}
+          ${_interestTagsHtml()}
         </div>
         <p class="sett-hint" style="margin-top:.6rem">Click × to remove a keyword. Hit <strong>Save Settings</strong> to persist.</p>
       </div>
@@ -2656,6 +2653,16 @@ _HTML = """<!DOCTYPE html>
     return cfg;
   }
 
+  function _interestTagsHtml() {
+    const tags = _settingsCfg.user_interest_tags || [];
+    const max  = _settingsCfg.max_interest_tags || tags.length;
+    const chips = tags.map((t, i) =>
+      `<span class="interest-chip"${i < max ? '' : ' style="opacity:.45" title="Not searched"'} data-tag="${_ea(t)}">${_ea(t)}<button onclick="removeInterestTag(this.parentElement.dataset.tag)" title="Remove">×</button></span>`
+    ).join('');
+    return tags.length <= max ? chips : chips +
+      `<p class="sett-hint" style="width:100%">Only the first ${max} are searched, to limit time and LLM cost. The ${tags.length - max} faded ones are left out; remove others to move them up.</p>`;
+  }
+
   async function processInterests() {
     const text = (document.getElementById('settInterestsRaw')?.value || '').trim();
     if (!text) return;
@@ -2669,9 +2676,7 @@ _HTML = """<!DOCTYPE html>
       if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
       const {tags} = await res.json();
       _settingsCfg.user_interest_tags = tags;
-      document.getElementById('interestTagsWrap').innerHTML = tags.map(t =>
-        `<span class="interest-chip" data-tag="${_ea(t)}">${_ea(t)}<button onclick="removeInterestTag(this.parentElement.dataset.tag)" title="Remove">×</button></span>`
-      ).join('');
+      document.getElementById('interestTagsWrap').innerHTML = _interestTagsHtml();
       msg.textContent = `✓ ${tags.length} keywords extracted`; msg.style.color = '#16a34a';
       setTimeout(() => { msg.textContent = ''; }, 3500);
     } catch(err) {
@@ -2682,9 +2687,7 @@ _HTML = """<!DOCTYPE html>
   function removeInterestTag(name) {
     if (!_settingsCfg.user_interest_tags) return;
     _settingsCfg.user_interest_tags = _settingsCfg.user_interest_tags.filter(t => t !== name);
-    document.getElementById('interestTagsWrap').innerHTML = _settingsCfg.user_interest_tags.map(t =>
-      `<span class="interest-chip" data-tag="${_ea(t)}">${_ea(t)}<button onclick="removeInterestTag(this.parentElement.dataset.tag)" title="Remove">×</button></span>`
-    ).join('');
+    document.getElementById('interestTagsWrap').innerHTML = _interestTagsHtml();
   }
 
   function _collectSettingsEnv() {

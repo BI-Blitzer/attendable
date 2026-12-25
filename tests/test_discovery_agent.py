@@ -61,3 +61,11 @@ async def test_user_keywords_and_interest_tags_are_searched_once_each():
     agent = _agent()
     await agent.fetch_all()
     assert agent._scrapers[-1].keywords == ["data conference", "AI", "qlik", "databricks"]
+
+
+def test_only_the_first_interest_tags_are_searched(monkeypatch, caplog):
+    """Each term is a search on every site, and up to two paid LLM calls."""
+    monkeypatch.setenv("USER_INTEREST_TAGS", json.dumps([f"tag {i}" for i in range(60)]))
+    get_settings.cache_clear()
+    assert _agent()._keywords == ["data conference", "AI", "qlik"] + [f"tag {i}" for i in range(10)]
+    assert "tag 10" in caplog.text and "tag 59" in caplog.text
