@@ -87,6 +87,17 @@ async def test_same_event_on_two_sites_is_listed_once(db):
         assert await EventRepository(session).count_events() == 1
 
 
+async def test_title_match_ignores_case_and_punctuation(db):
+    start = datetime(2027, 2, 10, 20, 0, tzinfo=EASTERN)
+    await _save(
+        db,
+        _event("eventbrite", "1", start_datetime=start),
+        _event("luma", "2", title="DATA NIGHT!", start_datetime=start),
+    )
+    async with db() as session:
+        assert await EventRepository(session).count_events() == 1
+
+
 @pytest.mark.parametrize("other", [
     _event("luma", "2", title="Data Night", start_datetime=datetime(2027, 3, 10, 20, 0, tzinfo=EASTERN)),
     _event("luma", "2", title="Robotics Expo", start_datetime=datetime(2027, 2, 10, 20, 0, tzinfo=EASTERN)),

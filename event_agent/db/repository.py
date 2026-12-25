@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, utils
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -293,7 +293,9 @@ class EventRepository:
                 continue
             if candidate.start_datetime.astimezone().date() != day:
                 continue
-            score = fuzz.token_sort_ratio(new_event.title, candidate.title)
+            score = fuzz.token_sort_ratio(
+                new_event.title, candidate.title, processor=utils.default_process
+            )
             if score >= threshold:
                 # new_event is the duplicate; candidate is canonical
                 await self.session.execute(
