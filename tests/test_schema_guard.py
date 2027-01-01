@@ -104,6 +104,7 @@ def default_db(old_db, monkeypatch):
     path = Path("event_agent.db")
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{path}")
     get_settings.cache_clear()
+    monkeypatch.setattr("event_agent.api.routes.events._run_results", {})  # other tests leave runs unfinished
     return path
 
 
