@@ -251,6 +251,19 @@ async def test_a_full_disk_changes_nothing_and_says_so(old_db, my_db, full_at):
     assert not list(Path(".").glob(".restore_*"))
 
 
+async def test_no_restore_during_a_run(old_db, my_db):
+    before = my_db.read_bytes()
+    files = {"event_agent.db": old_db.read_bytes(), "config.json": b"{}"}
+    runs = {"r1": {"status": "running", "summary": None}}
+    async with _client(create_app()) as client:
+        with patch("event_agent.api.routes.events._run_results", runs):
+            resp = await _restore(client, files)
+            assert resp.status_code == 409 and "Wait until it has finished" in resp.json()["detail"]
+            assert my_db.read_bytes() == before and not Path("config.json").exists()
+            runs["r1"] = {"status": "complete", "summary": {}}
+            assert (await _restore(client, files)).status_code == 200
+
+
 async def test_a_zip_with_a_password_is_refused(old_db, my_db):
     def lock(data):
         data = bytearray(data)

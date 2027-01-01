@@ -20,6 +20,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 
+from event_agent.api.routes.events import run_in_progress
 from event_agent.config.settings import get_settings
 from event_agent.db.engine import get_engine
 from event_agent.db.schema import DatabaseNotReady, upgrade_database
@@ -125,6 +126,12 @@ async def _restore_files(contents: dict[str, bytes]) -> None:
                     await asyncio.to_thread(_check_and_upgrade, new)
             # Open connections still point at the previous file
             await get_engine().dispose()
+            # A run has the previous file open: Windows refuses to move it, and elsewhere SQLite
+            # refuses the run's next saves. Checked last, as a run may have just begun.
+            if run_in_progress():
+                raise HTTPException(
+                    409, "Nothing was restored: a pipeline run is in progress."
+                    " Wait until it has finished, then try again.")
             try:
                 _swap_in(new_files, _BACKUP_DIR)
             except OSError as exc:

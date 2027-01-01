@@ -112,6 +112,10 @@ def _save_run_stats(summary: dict) -> None:
         logger.warning("Could not save run stats: %s", exc)
 
 
+def run_in_progress() -> bool:
+    return any(r["status"] == "running" for r in _run_results.values())
+
+
 async def _do_run(run_id: str, source_filter: str | None):
     def _progress(msg: str) -> None:
         _run_results[run_id]["step"] = msg
