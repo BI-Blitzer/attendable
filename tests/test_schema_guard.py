@@ -1,4 +1,6 @@
 """Nothing may read or write a database that migration 0003 has not converted: every time would be wrong."""
+import asyncio
+import errno
 import io
 import os
 import sqlite3
@@ -185,4 +187,102 @@ async def test_the_database_is_put_back_if_the_swap_fails(old_db, default_db):
         with patch("os.replace", replace):
             resp = await _restore(client, {"event_agent.db": old_db.read_bytes()})
     assert resp.status_code == 500 and "othing was restored" in resp.json()["detail"]
+    assert "pipeline run is in progress, wait" in resp.json()["detail"]  # Windows: a run holds the file open
     assert default_db.read_bytes() == before
+
+
+def _kept_ids(folder="backups") -> set:
+    """The events in the databases that restores have kept."""
+    ids = set()
+    for path in Path(folder).glob("event_agent_before_restore_*.db"):
+        with sqlite3.connect(path) as con:
+            ids |= {row[0] for row in con.execute("SELECT source_id FROM events")}
+        con.close()
+    return ids
+
+
+@pytest.fixture
+def my_db(default_db):
+    upgrade_database()
+    _insert(default_db, "mine", "2027-05-01 12:00:00.000000")
+    return default_db
+
+
+async def test_two_restores_at_once_keep_the_original(old_db, my_db):
+    files = {"event_agent.db": old_db.read_bytes()}
+    async with _client(create_app()) as client:
+        both = await asyncio.gather(_restore(client, files), _restore(client, files))
+        assert sorted(r.status_code for r in both) == [200, 409], [r.text for r in both]
+        assert (await _restore(client, files)).status_code == 200  # the next one is allowed again
+    assert "mine" in _kept_ids()
+
+
+async def test_two_restores_in_one_second_keep_both_databases(old_db, my_db):
+    with patch("event_agent.api.routes.backup.datetime") as clock:
+        clock.now.return_value = datetime(2027, 1, 1)
+        async with _client(create_app()) as client:
+            for _ in range(2):
+                assert (await _restore(client, {"event_agent.db": old_db.read_bytes()})).status_code == 200
+    assert _kept_ids() == {"mine", "a1"}
+
+
+@pytest.mark.parametrize("full_at", ["event_agent.db", ".env", "update"])
+async def test_a_full_disk_changes_nothing_and_says_so(old_db, my_db, full_at):
+    before = my_db.read_bytes()
+    Path(".env").write_text("ZIP=1")
+    real_write = Path.write_bytes
+
+    def write(path, data):
+        if path.name == full_at:
+            real_write(path, data[:1])
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(path, data)
+
+    def update(_url=None):
+        raise DatabaseNotReady("sqlite3.OperationalError: database or disk is full")
+
+    async with _client(create_app()) as client:
+        with patch.object(Path, "write_bytes", write), patch(
+            "event_agent.api.routes.backup.upgrade_database", update if full_at == "update" else upgrade_database
+        ):
+            resp = await _restore(client, {"event_agent.db": old_db.read_bytes(), ".env": b"ZIP=2"})
+    assert resp.status_code == 500 and "free some space" in resp.json()["detail"], resp.text
+    assert (my_db.read_bytes(), Path(".env").read_text()) == (before, "ZIP=1")
+    assert not list(Path(".").glob(".restore_*"))
+
+
+async def test_a_zip_with_a_password_is_refused(old_db, my_db):
+    def lock(data):
+        data = bytearray(data)
+        data[6] |= 1  # the "encrypted" flag, in the file header and in the zip directory
+        data[data.find(b"PK\x01\x02") + 8] |= 1
+        return bytes(data)
+
+    async with _client(create_app()) as client:
+        resp = await _restore(client, {"event_agent.db": old_db.read_bytes()}, damage=lock)
+    assert resp.status_code == 400 and "without a password" in resp.json()["detail"]
+
+
+async def test_restore_works_with_backups_on_another_drive(old_db, my_db):
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if ("backups" in Path(src).parts) != ("backups" in Path(dst).parts):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_replace(src, dst)
+
+    async with _client(create_app()) as client:
+        with patch("os.replace", replace):
+            resp = await _restore(client, {"event_agent.db": old_db.read_bytes()})
+        assert resp.status_code == 200, resp.text
+        assert await _starts(client) == [SIX_PM_IN_NEW_YORK]
+    assert _kept_ids(".") == {"mine"}  # beside the database instead
+
+
+async def test_restored_settings_stay_private(default_db):
+    Path(".env").write_text("ZIP=1")
+    Path(".env").chmod(0o600)
+    async with _client(create_app()) as client:
+        assert (await _restore(client, {".env": b"ZIP=2"})).status_code == 200
+    assert Path(".env").read_text() == "ZIP=2"
+    assert Path(".env").stat().st_mode & 0o777 == 0o600

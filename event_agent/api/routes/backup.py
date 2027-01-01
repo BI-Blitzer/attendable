@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import logging
 import os
+import shutil
 import sqlite3
 import tempfile
+import threading
 import zipfile
 import zlib
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
@@ -27,6 +31,7 @@ logger = logging.getLogger(__name__)
 _DB_FILE = "event_agent.db"
 _SAFE_FILES = {".env", "config.json", _DB_FILE}
 _BACKUP_DIR = Path("backups")
+_restoring = threading.Lock()  # one restore at a time
 
 
 @router.post("")
@@ -68,14 +73,21 @@ def _check_and_upgrade(db: Path) -> None:
     upgrade_database(f"sqlite+aiosqlite:///{db.as_posix()}")
 
 
-def _swap_in(new: Path) -> None:
-    """Make `new` the database and keep the previous one in backups/. If that fails, undo it."""
-    kept = _BACKUP_DIR / f"event_agent_before_restore_{datetime.now():%Y%m%d_%H%M%S}.db"
-    # SQLite's side files belong to the previous database and would damage the new one
-    moves = [(Path(f"{_DB_FILE}{s}"), Path(f"{kept}{s}")) for s in ("", "-journal", "-wal", "-shm")]
+def _swap_in(new_files: list[Path], keep_in: Path) -> None:
+    """Move the new files into place and keep the previous database. If that fails, undo it all."""
+    # The random part keeps two restores in the same second apart
+    kept = keep_in / f"event_agent_before_restore_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex[:8]}.db"
+    moves = []
+    for new in new_files:
+        if new.name == _DB_FILE:
+            # SQLite's side files belong to the previous database and would damage the new one
+            moves += [(Path(f"{_DB_FILE}{s}"), Path(f"{kept}{s}")) for s in ("", "-journal", "-wal", "-shm")]
+        else:
+            moves.append((Path(new.name), new.with_name(f"{new.name}.old")))
+        moves.append((new, Path(new.name)))
     done = []
     try:
-        for src, dst in [*moves, (new, Path(_DB_FILE))]:
+        for src, dst in moves:
             if src.exists():
                 os.replace(src, dst)
                 done.append((src, dst))
@@ -87,22 +99,44 @@ def _swap_in(new: Path) -> None:
         logger.info("The previous database was kept as %s", kept)
 
 
-async def _restore_database(content: bytes) -> None:
-    """Replace the database only once a copy of the new one is known to work."""
-    _BACKUP_DIR.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=_BACKUP_DIR, ignore_cleanup_errors=True) as tmp:
-        new = _BACKUP_DIR / Path(tmp).name / _DB_FILE
-        new.write_bytes(content)
-        try:
-            await asyncio.to_thread(_check_and_upgrade, new)
-        except DatabaseNotReady as exc:
-            raise HTTPException(400, f"Nothing was restored: the events in this backup cannot be used. {exc}")
-        # Open connections still point at the previous file
-        await get_engine().dispose()
-        try:
-            _swap_in(new)
-        except OSError as exc:
-            raise HTTPException(500, f"Nothing was restored: the current database could not be replaced. {exc}")
+def _refusal(reason: str, *, disk_full: bool = False, in_use: bool = False) -> HTTPException:
+    hint = ""
+    if disk_full:
+        hint = " The disk is full: free some space, then try again."
+    elif in_use:
+        hint = " If a pipeline run is in progress, wait until it has finished, then try again."
+    return HTTPException(500, f"Nothing was restored.{hint} {reason}")
+
+
+async def _restore_files(contents: dict[str, bytes]) -> None:
+    """Replace the files only once all of them are on disk and the database is known to work."""
+    try:
+        _BACKUP_DIR.mkdir(exist_ok=True)
+        # In this folder, not in backups/: that one can be on another drive, where a move fails
+        with tempfile.TemporaryDirectory(prefix=".restore_", dir=".", ignore_cleanup_errors=True) as tmp:
+            new_files = []
+            for name, content in contents.items():
+                new = Path(Path(tmp).name) / name
+                new.write_bytes(content)
+                if Path(name).exists():
+                    shutil.copymode(name, new)
+                new_files.append(new)
+                if name == _DB_FILE:
+                    await asyncio.to_thread(_check_and_upgrade, new)
+            # Open connections still point at the previous file
+            await get_engine().dispose()
+            try:
+                _swap_in(new_files, _BACKUP_DIR)
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+                _swap_in(new_files, Path("."))
+    except DatabaseNotReady as exc:
+        if "disk is full" in str(exc):
+            raise _refusal(str(exc), disk_full=True)
+        raise HTTPException(400, f"Nothing was restored: the events in this backup cannot be used. {exc}")
+    except OSError as exc:
+        raise _refusal(str(exc), disk_full=exc.errno == errno.ENOSPC, in_use=isinstance(exc, PermissionError))
 
 
 @router.post("/restore")
@@ -126,21 +160,26 @@ async def restore_backup(file: UploadFile):
         contents = {fname: zf.read(fname) for fname in to_restore}
     except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
         raise HTTPException(400, f"Nothing was restored: the zip file is damaged. {exc}")
+    except RuntimeError as exc:  # a password, or a compression method Python does not know
+        raise HTTPException(
+            400, "Nothing was restored: the zip file has a password or an unusual format."
+            f" Unpack it, zip the files again without a password, and restore that. {exc}")
 
-    # First, because it is the one that can be refused
-    if _DB_FILE in contents:
-        await _restore_database(contents.pop(_DB_FILE))
-    for fname, content in contents.items():
-        Path(fname).write_bytes(content)
-
-    # Settings come from .env and config.json, so re-read them
-    get_settings.cache_clear()
-
-    # The restored settings may name another database
-    await get_engine().dispose()
+    if not _restoring.acquire(blocking=False):
+        raise HTTPException(409, "Nothing was restored: another restore is still running. Wait until it has finished.")
     try:
-        await asyncio.to_thread(upgrade_database)
-    except DatabaseNotReady as exc:
-        raise HTTPException(500, f"The files were restored, but the events cannot be used. {exc}")
+        await _restore_files(contents)
+
+        # Settings come from .env and config.json, so re-read them
+        get_settings.cache_clear()
+
+        # The restored settings may name another database
+        await get_engine().dispose()
+        try:
+            await asyncio.to_thread(upgrade_database)
+        except DatabaseNotReady as exc:
+            raise HTTPException(500, f"The files were restored, but the events cannot be used. {exc}")
+    finally:
+        _restoring.release()
 
     return {"ok": True, "restored": sorted(to_restore)}
