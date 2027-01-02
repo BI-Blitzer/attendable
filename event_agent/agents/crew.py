@@ -6,7 +6,9 @@ import logging
 from collections import Counter
 from typing import Callable
 
-from event_agent.agents.classifier_agent import ClassifierAgent
+from sqlalchemy import text
+
+from event_agent.agents.classifier_agent import ClassifierAgent, parse_dt
 from event_agent.agents.discovery_agent import DiscoveryAgent
 from event_agent.agents.location_agent import LocationAgent
 from event_agent.config.settings import Settings
@@ -54,6 +56,11 @@ class AgentCrew:
 
         logger.info("AgentCrew: starting pipeline (source_filter=%s)", source_filter)
 
+        # Fail before spending time and LLM calls if the database cannot be used
+        factory = get_session_factory()
+        async with factory() as session:
+            await session.execute(text("SELECT 1"))
+
         # Step 1: Discovery — sequential (with callback) so UI shows per-scraper status
         discovery = DiscoveryAgent(source_filter=source_filter)
         raw_events = await discovery.fetch_all(progress_callback=_progress)
@@ -65,7 +72,8 @@ class AgentCrew:
         for idx, raw_event in enumerate(raw_events):
             if idx % 50 == 0:
                 _progress(f"Locating {idx} / {total_raw}…")
-            geo_data = self._location_agent.process(raw_event)
+            # In a thread: each geocoder call waits about a second, which would freeze the web UI
+            geo_data = await asyncio.to_thread(self._location_agent.process, raw_event)
             if geo_data is not None:
                 located.append((raw_event, geo_data))
 
@@ -73,7 +81,6 @@ class AgentCrew:
 
         # Step 3: Skip events already classified in the DB
         _progress(f"Checking {len(located)} events against database…")
-        factory = get_session_factory()
         async with factory() as check_session:
             repo = EventRepository(check_session)
             already_classified = await repo.get_classified_source_ids(
@@ -127,20 +134,28 @@ class AgentCrew:
                     inserted += 1
                 except Exception as exc:
                     logger.error("Upsert failed for %r: %s", event_data.get("title"), exc)
+                    await session.rollback()  # otherwise every later save fails too
                     errors += 1
 
             for raw_event, geo_data in to_update_geo:
                 try:
-                    # Only refresh geo fields — everything else is already correct in DB.
-                    # Passing raw string datetimes from scrapers would cause type errors.
+                    # Refresh distance, and the date if the site gives an exact one (events get
+                    # rescheduled). A web search date is an LLM's reading of a snippet, which differs
+                    # from run to run, so the first one stays. Everything else is already correct in DB.
+                    dates = {} if raw_event.source == "web_search" else {
+                        "start_datetime": parse_dt(raw_event.start_datetime),
+                        "end_datetime": parse_dt(raw_event.end_datetime),
+                    }
                     await repo.upsert_event({
                         "source": raw_event.source,
                         "source_id": raw_event.source_id,
+                        **{k: dt for k, dt in dates.items() if dt and dt.tzinfo},
                         **geo_data,
                     })
                     inserted += 1
                 except Exception as exc:
-                    logger.error("Geo-update failed for %r: %s", raw_event.title, exc)
+                    logger.error("Update failed for %r: %s", raw_event.title, exc)
+                    await session.rollback()
                     errors += 1
 
         summary = {

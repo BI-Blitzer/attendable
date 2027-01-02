@@ -22,6 +22,14 @@ def _configure_logging(verbose: bool = False) -> None:
             logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def _update_database() -> None:
+    from event_agent.db.schema import DatabaseNotReady, upgrade_database
+    try:
+        upgrade_database()
+    except DatabaseNotReady as exc:
+        raise click.ClickException(str(exc))
+
+
 @click.group()
 def cli():
     """Attendable - AI Powered Event Discovery."""
@@ -33,6 +41,7 @@ def cli():
 def run(source: str | None, verbose: bool):
     """Run the full agent crew pipeline (or a single source)."""
     _configure_logging(verbose)
+    _update_database()
     from event_agent.agents.crew import AgentCrew
     from event_agent.config.settings import get_settings
 
@@ -85,9 +94,9 @@ def db():
 @db.command("init")
 def db_init():
     """Run alembic upgrade head to create/update tables."""
-    import subprocess
-    result = subprocess.run(["alembic", "upgrade", "head"], check=True)
-    click.echo("Database initialized." if result.returncode == 0 else "Migration failed.")
+    _configure_logging()
+    _update_database()
+    click.echo("Database initialized.")
 
 
 @db.command("migrate")
@@ -102,6 +111,7 @@ def db_migrate(message: str):
 @click.option("--days", default=30, show_default=True, help="Delete events that ended more than N days ago.")
 def db_cleanup(days: int):
     """Remove past events from the database."""
+    _update_database()
     async def _run():
         from event_agent.db.engine import get_session_factory
         from event_agent.db.repository import EventRepository

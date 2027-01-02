@@ -1,6 +1,5 @@
 """FastAPI application factory."""
 import logging
-import subprocess
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -10,25 +9,20 @@ from event_agent.api.routes import config as config_router
 from event_agent.api.routes import events as events_router
 from event_agent.api.routes import setup as setup_router
 from event_agent.api.routes import ui as ui_router
+from event_agent.db.schema import DatabaseNotReady, upgrade_database
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Ensure the database schema is up to date before accepting traffic.
-    # On a fresh install this creates all tables; on subsequent starts it's a no-op.
+    # Create or update the tables. If that fails the server must not start: an older
+    # database holds event times in another form, so every time would be shown wrong.
     try:
-        result = subprocess.run(
-            ["alembic", "upgrade", "head"],
-            capture_output=True, text=True, timeout=30,
-        )
-        if result.returncode == 0:
-            logger.info("DB schema up to date")
-        else:
-            logger.warning("alembic upgrade failed: %s", result.stderr.strip())
-    except Exception as exc:
-        logger.warning("DB auto-init skipped: %s", exc)
+        upgrade_database()
+    except DatabaseNotReady as exc:
+        logger.error("Attendable cannot start. %s", exc)
+        raise
 
     from event_agent.api.scheduler import build_scheduler  # noqa: PLC0415
     from event_agent.api.routes.config import _merged      # noqa: PLC0415
