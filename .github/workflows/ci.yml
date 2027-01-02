@@ -24,7 +24,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install uv
-      - run: uv sync --frozen
+      # --locked fails if uv.lock does not match pyproject.toml. Installs would then rewrite uv.lock.
+      - run: uv sync --locked
       - run: uv run --frozen ruff check .
       # Tests block outside network access (tests/conftest.py) and need no keys or browser.
       - run: uv run --frozen pytest tests/ -v
