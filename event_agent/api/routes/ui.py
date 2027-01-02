@@ -1973,7 +1973,7 @@ _HTML = """<!DOCTYPE html>
         </div>
         <div id="setupMsg"></div>
         <p style="font-size:.72rem;color:#aaa;text-align:center;margin-top:.75rem">
-          Data is auto-backed up before each Pinokio update.</p>`;
+          Update in Pinokio first saves a backup in the app's backups folder and keeps the newest 5.</p>`;
     }
     return '';
   }

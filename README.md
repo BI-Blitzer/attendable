@@ -48,7 +48,7 @@ AI-powered tech & business intelligence event discovery. Scrapes Eventbrite, Mee
 |--------|-------------|
 | **Install** | Installs Python dependencies, Chromium (for scrapers), initialises the database, and copies `.env.local.example → .env` *(skipped if `.env` already exists)* |
 | **Start** | Starts the web server and opens `http://localhost:8000` in your browser |
-| **Update** | Pulls the latest code (`git pull`), updates dependencies, and applies any new database migrations. If a step fails, it stops there and ends with "UPDATE DID NOT FINISH"; the lines above that say why. **Your `.env` and `config.json` are left untouched.** |
+| **Update** | Saves a backup of your database, `config.json` and `.env` (so also your API keys) in `backups/`, where the newest 5 are kept. Then pulls the latest code (`git pull`), updates dependencies, and applies any new database migrations. If a step fails, the backup included, it stops there and ends with "UPDATE DID NOT FINISH"; the lines above that say why. **Your `.env` and `config.json` are left untouched.** |
 | **Factory Reset** | Deletes all local data (`.env`, `config.json`, database, backups), resets the code to the latest clean version from the repository, then runs a full reinstall with a fresh `.env` from the template. Use this to start completely from scratch. |
 
 ---

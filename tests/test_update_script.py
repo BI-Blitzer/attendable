@@ -8,6 +8,9 @@ import pytest
 
 UPDATE_JS = Path(__file__).parent.parent / "update.js"
 FAILED = "UPDATE DID NOT FINISH"
+BACKUP = "run --no-sync python scripts/backup.py --auto"
+SYNC = "sync"
+DB_INIT = "run python main.py db init"
 
 
 @pytest.fixture
@@ -35,12 +38,12 @@ def install(tmp_path, monkeypatch):
             git(tmp_path, "clone", str(upstream), str(app))
     (app / "uv.lock").write_text("rewritten\n")
 
-    # The stand-in prints its arguments, and fails when they start with UV_FAILS
+    # The stand-in prints its arguments, and fails when they are UV_FAILS
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "uv").write_text('#!/bin/sh\necho "ran uv $*"\n[ "$1" != "$UV_FAILS" ]\n', newline="\n")
+    (bin_dir / "uv").write_text('#!/bin/sh\necho "ran uv $*"\n[ "$*" != "$UV_FAILS" ]\n', newline="\n")
     (bin_dir / "uv").chmod(0o755)
-    (bin_dir / "uv.cmd").write_text('@echo ran uv %*\n@if "%1"=="%UV_FAILS%" exit /b 1\n@exit /b 0\n')
+    (bin_dir / "uv.cmd").write_text('@echo ran uv %*\n@if "%*"=="%UV_FAILS%" exit /b 1\n@exit /b 0\n')
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("UV_FAILS", "nothing")
     return app
@@ -56,11 +59,15 @@ def click_update(app: Path) -> str:
     )
 
 
+def _uv_commands(output: str) -> list[str]:
+    return re.findall(r"^ran uv (.*?)\s*$", output, re.M)
+
+
 def test_update_works_when_uv_has_rewritten_the_lock_file(install):
     output = click_update(install)
     assert (install / "code.py").read_text() == "new\n", output
     assert (install / "uv.lock").read_text() == "new\n"
-    assert "ran uv sync" in output and "ran uv run python main.py db init" in output
+    assert _uv_commands(output) == [BACKUP, SYNC, DB_INIT]
     assert FAILED not in output
     assert FAILED not in click_update(install)  # nothing new to pull
 
@@ -69,14 +76,15 @@ def test_update_stops_and_says_so_when_the_pull_fails(install):
     (install / "code.py").write_text("my own change\n")
     output = click_update(install)
     assert (install / "code.py").read_text() == "my own change\n"
-    assert "ran uv" not in output
+    assert _uv_commands(output) == [BACKUP]
     assert FAILED in output.splitlines()[-1]
 
 
-@pytest.mark.parametrize("command, later", [("sync", "ran uv run"), ("run", None)])
-def test_update_stops_and_says_so_when_uv_fails(install, monkeypatch, command, later):
-    monkeypatch.setenv("UV_FAILS", command)
+@pytest.mark.parametrize("ran", [[BACKUP], [BACKUP, SYNC], [BACKUP, SYNC, DB_INIT]])
+def test_update_stops_and_says_so_when_uv_fails(install, monkeypatch, ran):
+    monkeypatch.setenv("UV_FAILS", ran[-1])
     output = click_update(install)
-    assert f"ran uv {command}" in output
-    assert later is None or later not in output
+    assert _uv_commands(output) == ran
     assert FAILED in output.splitlines()[-1]
+    if ran == [BACKUP]:  # without a copy, nothing may change
+        assert (install / "code.py").read_text() == "old\n"
